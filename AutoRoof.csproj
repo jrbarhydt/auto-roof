@@ -1,0 +1,68 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Where Kiln is installed. The mod compiles against the Kiln DLLs there, so it always matches the Kiln you run.
+       Another install: dotnet build -p:KilnDir="D:\Games\Enshrouded\kiln" -->
+  <PropertyGroup>
+    <KilnDir Condition="'$(KilnDir)' == ''">J:\SteamLibrary\steamapps\common\Enshrouded\kiln</KilnDir>
+    <KilnHost>$(KilnDir)\host</KilnHost>
+    <KilnModId>auto-roof</KilnModId>
+    <RootNamespace>AutoRoof</RootNamespace>
+    <AssemblyName>AutoRoof</AssemblyName>
+    <Version>0.1.0</Version>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <EnableDynamicLoading>true</EnableDynamicLoading>
+    <GenerateRuntimeConfigurationFiles>false</GenerateRuntimeConfigurationFiles>
+    <GenerateDependencyFile>false</GenerateDependencyFile>
+    <CopyLocalLockFileAssemblies>false</CopyLocalLockFileAssemblies>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- The Kiln parts the mod uses. They load from kiln\host at run time, so they are never copied into the mod. -->
+    <KilnRef Include="Build;Chat;Client;Game;Gameplay;Items;Network;Players;Rules;Ui;World" />
+    <None Include="kiln.mod.json" CopyToOutputDirectory="PreserveNewest" />
+    <!-- The mod's icon in Kiln's menus: a 256 x 256 PNG at the mod folder's root (enshrouded-dev\tools\icon.py makes it). -->
+    <None Include="mod-icon.png" Condition="Exists('mod-icon.png')" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <Target Name="AddKilnReferences" BeforeTargets="ResolveAssemblyReferences">
+    <Error Condition="!Exists('$(KilnHost)\Kiln.Api.dll')" Text="Kiln isn't at $(KilnDir). Pass -p:KilnDir=&lt;your Enshrouded folder&gt;\kiln." />
+    <ItemGroup>
+      <Reference Include="Kiln.Api" HintPath="$(KilnHost)\Kiln.Api.dll" Private="false" />
+      <Reference Include="@(KilnRef->'Kiln.%(Identity)')" HintPath="$(KilnHost)\Kiln.%(KilnRef.Identity).dll" Private="false" />
+    </ItemGroup>
+  </Target>
+
+  <!-- dotnet build -c Release -t:Deploy copies the built mod into kiln\mods\auto-roof. Nothing else in the game folder changes. -->
+  <Target Name="Deploy" DependsOnTargets="Build">
+    <ItemGroup>
+      <ModFile Include="$(OutDir)$(AssemblyName).dll;$(OutDir)$(AssemblyName).pdb;$(OutDir)kiln.mod.json" />
+      <ModFile Include="$(OutDir)mod-icon.png" Condition="Exists('$(OutDir)mod-icon.png')" />
+    </ItemGroup>
+    <Copy SourceFiles="@(ModFile)" DestinationFolder="$(KilnDir)\mods\$(KilnModId)" />
+    <Message Importance="high" Text="Copied $(KilnModId) to $(KilnDir)\mods\$(KilnModId)" />
+  </Target>
+
+  <!-- kiln pack (or dotnet build -c Release -t:KilnPack) makes bin\Release\auto-roof-<version>.zip holding
+       auto-roof\: the zip for Nexus and for kiln publish. The version is the manifest's. No pdb: kiln publish
+       refuses one. KilnPackageOutputPath puts the zip elsewhere. -->
+  <Target Name="KilnPack" DependsOnTargets="Build">
+    <PropertyGroup>
+      <KilnModVersion>$([System.Text.RegularExpressions.Regex]::Match($([System.IO.File]::ReadAllText('$(MSBuildProjectDirectory)\kiln.mod.json')), '"version"\s*:\s*"([^"]+)"').Groups[1].Value)</KilnModVersion>
+      <KilnPackageOutputPath Condition="'$(KilnPackageOutputPath)' == ''">$(OutDir)</KilnPackageOutputPath>
+      <KilnPackStage>$(BaseIntermediateOutputPath)kilnpack\</KilnPackStage>
+      <KilnPackZip>$([MSBuild]::EnsureTrailingSlash('$(KilnPackageOutputPath)'))$(KilnModId)-$(KilnModVersion).zip</KilnPackZip>
+    </PropertyGroup>
+    <Error Condition="'$(KilnModVersion)' == ''" Text="No version in kiln.mod.json." />
+    <ItemGroup>
+      <PackFile Include="$(OutDir)$(AssemblyName).dll;$(OutDir)kiln.mod.json;README.md;LICENSE" />
+      <PackFile Include="$(OutDir)mod-icon.png" Condition="Exists('$(OutDir)mod-icon.png')" />
+    </ItemGroup>
+    <RemoveDir Directories="$(KilnPackStage)" />
+    <Copy SourceFiles="@(PackFile)" DestinationFolder="$(KilnPackStage)$(KilnModId)" />
+    <MakeDir Directories="$(KilnPackageOutputPath)" />
+    <ZipDirectory SourceDirectory="$(KilnPackStage)" DestinationFile="$(KilnPackZip)" Overwrite="true" />
+    <Message Importance="high" Text="Packed $(KilnPackZip)" />
+  </Target>
+</Project>

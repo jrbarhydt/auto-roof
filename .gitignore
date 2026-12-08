@@ -1,0 +1,6 @@
+bin/
+obj/
+*.user
+.vs/
+nexus/
+kiln.publish.json

@@ -1,0 +1,11 @@
+{
+  "id": "auto-roof",
+  "name": "Auto Roof",
+  "version": "0.1.0",
+  "description": "Build a whole roof over a building at once: gable, hip or shed, with eaves and overhangs, in the roof material you picked in build mode.",
+  "license": "MIT",
+  "apiVersion": "0.2.22",
+  "side": "both",
+  "clients": "mod",
+  "entryAssembly": "AutoRoof.dll"
+}
