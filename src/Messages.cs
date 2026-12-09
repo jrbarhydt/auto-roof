@@ -9,6 +9,7 @@ namespace AutoRoof;
 public enum AimPurpose : byte
 {
     Probe = 1,
+    Test = 2,
 }
 
 /// <summary>Why the player's game sent no hit.</summary>
