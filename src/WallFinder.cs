@@ -34,9 +34,12 @@ internal sealed class WallFinder(Logger log)
     public const int Reach = 64;     // cells each way from the aimed wall: buildings up to 32 m across
     private const int MaxClimb = 32; // cells from the aimed cell up to the wall top
 
-    /// <summary>The footprint, or null and why not, in words for the player.</summary>
-    public async Task<(Footprint? Footprint, string Why)> Find(CellPos aimed)
+    /// <summary>The footprint, or null and why not, in words for the player. <paramref name="quiet"/>: no log lines
+    /// (the preview asks several times a second).</summary>
+    public async Task<(Footprint? Footprint, string Why)> Find(CellPos aimed, bool quiet = false)
     {
+        void Note(string line) { if (!quiet) log.Info(line); }
+
         // Up the aimed column to its top.
         var column = new CellBox(aimed.X, aimed.Y, aimed.Z, 1, MaxClimb + 1, 1);
         if (!await Build.Load(column)) return (null, "That area isn't loaded. Try again.");
@@ -66,7 +69,7 @@ internal sealed class WallFinder(Logger log)
             count++;
             if (c.X == 0 || c.Z == 0 || c.X == sx - 1 || c.Z == sz - 1)
             {
-                log.Info($"walls: the wall tops at y {top} reach the edge of the {sx}-cell search");
+                Note($"walls: the wall tops at y {top} reach the edge of the {sx}-cell search");
                 return (null, $"These walls are bigger than {Reach / 2} m each way from where you aim, or joined to something that is.");
             }
             for (var dz = -1; dz <= 1; dz++)
@@ -108,7 +111,7 @@ internal sealed class WallFinder(Logger log)
                 if (touches) inside.Add((x, z));
             }
 
-        Map(top, count, wall, outside, inside, sx, sz, box);
+        if (!quiet) Map(top, count, wall, outside, inside, sx, sz, box);
         if (!inside.Any(c => Room(c.X, c.Z)))
             return (null, "The walls don't go all the way round a room at the same height. The log has a map.");
 
@@ -128,7 +131,7 @@ internal sealed class WallFinder(Logger log)
         }
         var footprint = new Footprint(Shift(bounds, box), top, inside.Select(c => (box.X + c.X, box.Z + c.Z)).ToHashSet(),
             wings.Select(w => Shift(w, box)).ToList(), edge);
-        log.Info($"walls: from cell {aimed} up {climb} to the top; footprint {footprint}");
+        Note($"walls: from cell {aimed} up {climb} to the top; footprint {footprint}");
         return (footprint, "");
     }
 

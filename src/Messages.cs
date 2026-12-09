@@ -78,3 +78,30 @@ public sealed record Notice(string Text, byte Kind) : INetMessage<Notice>
     public void Encode(NetWriter w) => w.String(Text).Byte(Kind);
     public static Notice Decode(ref NetReader r) => new(r.String(300), r.Byte());
 }
+
+/// <summary>Player to server, while in roof mode and the aim or the settings change: what would Shift+R build there?
+/// <see cref="Seq"/> comes back with the answer, so a late answer to an older question is dropped.</summary>
+public sealed record PreviewRequest(uint Seq, Aim Aim, RoofShape Shape) : INetMessage<PreviewRequest>
+{
+    public void Encode(NetWriter w)
+    {
+        w.UInt32(Seq);
+        new RoofRequest(Aim, Shape).Encode(w);
+    }
+
+    public static PreviewRequest Decode(ref NetReader r)
+    {
+        var seq = r.UInt32();
+        var request = RoofRequest.Decode(ref r);
+        return new(seq, request.Aim, request.Shape);
+    }
+}
+
+/// <summary>Server to player: the roof Shift+R would build (see <see cref="Roofer.Preview"/>): whether it can, a line
+/// on its cost or why not, and its new cells, 7 bytes each, from the <see cref="Origin"/> corner.</summary>
+public sealed record RoofPreview(uint Seq, bool Ok, string Text, WorldPosition Origin, byte[] Cells) : INetMessage<RoofPreview>
+{
+    public void Encode(NetWriter w) => w.UInt32(Seq).Bool(Ok).String(Text).Position(Origin).Bytes(Cells);
+    public static RoofPreview Decode(ref NetReader r) =>
+        new(r.UInt32(), r.Bool(), r.String(400), r.Position3(), r.Bytes(Roofer.MaxPreviewCells * 7));
+}

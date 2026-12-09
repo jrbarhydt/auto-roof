@@ -28,6 +28,7 @@ internal sealed class BuildSelection(Materials materials, Logger log)
         var material = roofItem == 0 ? (byte)0 : Build.MaterialOf(roofItem);
         if (material < 128) material = 0;
 
+        if (hasCursor && shape != 0) TraceCursor(player, cursor);
         Trace(player, $"cursor {(hasCursor ? $"{shape:x8} {shapeName}" : "unreadable")}, " +
                       $"roof material {(hasSlots ? $"{roofItem:x8} -> {material} {materials.NameOf(material)}" : "unreadable")}, roof mode {roof}");
         return new Current(roof, material == 0 ? 0 : roofItem, material);
@@ -41,5 +42,33 @@ internal sealed class BuildSelection(Materials materials, Logger log)
         log.Info($"player {player.Value}: {line}");
     }
 
-    public void Forget(EntityId player) => _logged.Remove(player);
+    private readonly Dictionary<EntityId, string> _cursorLogged = [];
+
+    /// <summary>
+    /// The game's own verdict on the hammer's cursor, whenever it changes: what the server says it hovers and whether it
+    /// may be dismantled (<c>NetworkCursor</c>), and the flags and material the player's game sent with its cursor
+    /// (<c>PlayerInput.fromClient.cursorInput</c>). To find out why the hammer won't remove roof cells this mod wrote.
+    /// </summary>
+    private void TraceCursor(EntityId player, Ecs.NetworkCursor cursor)
+    {
+        var line = $"hovered {cursor.hoveredObjectId.type} {cursor.hoveredObjectId.value:x}, selected {cursor.selectedObjectId.type} " +
+                   $"{cursor.selectedObjectId.value:x} ({cursor.selectedObjectDismantleMethod}), server flags [{cursor.serverFlags}]";
+        string? at = null;
+        if (World.TryRead<Ecs.PlayerInput>(player, "PlayerInput", out var input))
+        {
+            var sent = input.fromClient.cursorInput;
+            line += $"; sent primary flags [{sent.primaryFlags}], secondary flags [{sent.secondaryFlags}], hovered material " +
+                    $"{sent.hoveredVoxelMaterialId} {materials.NameOf(sent.hoveredVoxelMaterialId)}";
+            at = $"primary at {sent.primaryTransform.position}, secondary at {sent.secondaryTransform.position}";
+        }
+        if (_cursorLogged.TryGetValue(player, out var had) && had == line) return;
+        _cursorLogged[player] = line;
+        log.Info($"player {player.Value}: hammer cursor {line}{(at is null ? "" : $" ({at})")}");
+    }
+
+    public void Forget(EntityId player)
+    {
+        _logged.Remove(player);
+        _cursorLogged.Remove(player);
+    }
 }

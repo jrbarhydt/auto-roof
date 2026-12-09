@@ -27,14 +27,28 @@ public sealed class AutoRoofMod : Mod
     private History? _history;
     private Materials? _materials;
 
-    // On the server (tick thread): what each player was asked to aim for, and when; what each player's game was last told.
+    // On the server (tick thread): what each player was asked to aim for, and when; what each player's game was last told;
+    // whose preview is being worked out, and the newest question that came in meanwhile.
     private readonly Dictionary<EntityId, (AimPurpose Purpose, DateTime Asked, RoofShape Shape)> _asked = [];
     private readonly Dictionary<EntityId, RoofMode> _told = [];
+    private readonly HashSet<EntityId> _previewing = [];
+    private readonly Dictionary<EntityId, PreviewRequest> _previewNext = [];
 
     // In the player's game. Written on the main thread, read on the render thread: one reference, swapped whole.
     private volatile RoofMode? _mode;
     private ModConfig<Settings>? _settings;
     private KeyBinding? _roofKey, _styleKey, _pitchKey, _undoKey;
+
+    // The preview, in the player's game. The render thread asks (when the aim or the settings change, and every so often
+    // as the world may change); the main thread draws the answer. _preview is what the hints show.
+    private static readonly TimeSpan PreviewGap = TimeSpan.FromMilliseconds(150), PreviewRefresh = TimeSpan.FromSeconds(2);
+    private volatile string? _previewKey;
+    private DateTime _previewAsked;
+    private int _previewSeq;
+    private volatile RoofPreview? _preview;
+    private volatile bool _previewShown;
+    private WorldFaceBatch? _faces;
+    private bool _facesLogged;
 
     public override void OnLoad()
     {
@@ -46,13 +60,15 @@ public sealed class AutoRoofMod : Mod
         _roofer = new Roofer(materials, _selection, _history, Log);
 
         // Raise the version when a message changes.
-        _channel = Network.Channel(ChannelName, "3")
+        _channel = Network.Channel(ChannelName, "4")
             .Register<AimRequest>((m, _) => SendAim(m.Purpose), NetDirection.ToClient)
             .Register<Aim>((m, ctx) => Context.Scheduler.Post(() => OnAim(ctx.Player, m)), NetDirection.ToServer)
             .Register<RoofRequest>((m, ctx) => Context.Scheduler.Post(() => _ = BuildByKey(ctx.Player, m)), NetDirection.ToServer)
             .Register<UndoRequest>((m, ctx) => Context.Scheduler.Post(() => _ = UndoByKey(ctx.Player)), NetDirection.ToServer)
             .Register<RoofMode>((m, _) => _mode = m, NetDirection.ToClient)
-            .Register<Notice>((m, _) => Hud.Toast(m.Text, (ToastKind)m.Kind), NetDirection.ToClient);
+            .Register<Notice>((m, _) => OnNotice(m), NetDirection.ToClient)
+            .Register<PreviewRequest>((m, ctx) => Context.Scheduler.Post(() => _ = PreviewFor(ctx.Player, m)), NetDirection.ToServer)
+            .Register<RoofPreview>((m, _) => ShowPreview(m), NetDirection.ToClient);
 
         Commands.Register("roof", AskRoof, CommandPermission.Everyone,
             usage: "[gable|hip|shed] [45|low|steep] [out 0-4] [down 0-8] [overhang 0-4]",
@@ -98,6 +114,9 @@ public sealed class AutoRoofMod : Mod
         _told.Remove(e.Player.Entity);
         _history?.Forget(e.Player.Entity);
         _selection?.Forget(e.Player.Entity);
+        _roofer?.Forget(e.Player.Entity);
+        _previewing.Remove(e.Player.Entity);
+        _previewNext.Remove(e.Player.Entity);
     }
 
     // ---- On the server ----
@@ -211,6 +230,36 @@ public sealed class AutoRoofMod : Mod
         Tell(player, text, built ? ToastKind.Success : ToastKind.Warning);
     }
 
+    /// <summary>One preview at a time per player; a question that comes in meanwhile waits, and only the newest.</summary>
+    private async Task PreviewFor(EntityId player, PreviewRequest request)
+    {
+        if (!_previewing.Add(player))
+        {
+            _previewNext[player] = request;
+            return;
+        }
+        try
+        {
+            for (var next = request; ; )
+            {
+                var answer = !_selection!.Read(player).RoofShape
+                    ? (Ok: false, Text: "", Origin: default(WorldPosition), Cells: Array.Empty<byte>())
+                    : await _roofer!.Preview(player, next.Aim, next.Shape);
+                _channel!.SendTo(player, new RoofPreview(next.Seq, answer.Ok, answer.Text, answer.Origin, answer.Cells));
+                if (!_previewNext.Remove(player, out next!)) break;
+            }
+        }
+        catch (Exception e)
+        {
+            Log.Warn($"preview: {e.GetType().Name}: {e.Message}");
+        }
+        finally
+        {
+            _previewing.Remove(player);
+            _previewNext.Remove(player);
+        }
+    }
+
     /// <summary>Ctrl+Z, which other mods may share: only when the player's newest building change is a roof.</summary>
     private async Task UndoByKey(EntityId player)
     {
@@ -251,6 +300,99 @@ public sealed class AutoRoofMod : Mod
         Log.Info($"aim for {purpose}: {answer.Problem}, at {answer.At}, material {answer.Material}");
         _channel!.SendToServer(answer);
     }
+
+    /// <summary>A line from the server. A roof built or taken back changes what the preview shows: ask again.</summary>
+    private void OnNotice(Notice m)
+    {
+        _previewKey = null;
+        Hud.Toast(m.Text, (ToastKind)m.Kind);
+    }
+
+    /// <summary>
+    /// Render thread: asks the server what Shift+R would build at the aim when the aim (to the cell) or the settings
+    /// change, at most every <see cref="PreviewGap"/>, and again every <see cref="PreviewRefresh"/>. Hides it when off.
+    /// </summary>
+    private void AskPreview(bool on)
+    {
+        var aim = on ? ReadAim(AimPurpose.Roof) : null;
+        if (aim is not { Problem: AimProblem.None })
+        {
+            _previewKey = null;
+            _preview = null;
+            if (_previewShown)
+            {
+                _previewShown = false;
+                Client.Post(HidePreview);
+            }
+            return;
+        }
+        var shape = Shape;
+        var key = $"{Math.Floor(aim.At.X * 2)},{Math.Floor(aim.At.Y * 2)},{Math.Floor(aim.At.Z * 2)} " +
+                  $"{Math.Round(aim.NormalX)},{Math.Round(aim.NormalY)},{Math.Round(aim.NormalZ)} {shape}";
+        var now = DateTime.UtcNow;
+        if (now - _previewAsked < PreviewGap || (key == _previewKey && now - _previewAsked < PreviewRefresh)) return;
+        _previewKey = key;
+        _previewAsked = now;
+        var seq = (uint)Interlocked.Increment(ref _previewSeq);
+        Client.Post(() => _channel!.SendToServer(new PreviewRequest(seq, aim, shape)));
+    }
+
+    /// <summary>Main thread: the answer. The roof's new cells as see-through faces, roof blue and gable ends amber,
+    /// only the sides that don't touch another new cell, dimmed where the scene is in front.</summary>
+    private void ShowPreview(RoofPreview m)
+    {
+        if (m.Seq != (uint)Volatile.Read(ref _previewSeq) || _previewKey is null) return;   // an older question's, or off since
+        _preview = m;
+        _previewShown = true;
+        if (!Render.FacesAvailable)
+        {
+            if (!_facesLogged) Log.Info($"preview: world faces are off here ({Capabilities.Why("ui.world_faces")}); the hints still show the cost");
+            _facesLogged = true;
+            return;
+        }
+
+        var cells = new Dictionary<(int X, int Y, int Z), byte>();
+        for (var i = 0; i + 7 <= m.Cells.Length; i += 7)
+            cells[(BitConverter.ToUInt16(m.Cells, i), BitConverter.ToUInt16(m.Cells, i + 2), BitConverter.ToUInt16(m.Cells, i + 4))] = m.Cells[i + 6];
+        var faces = new List<WorldFace>();
+        foreach (var ((x, y, z), kind) in cells)
+        {
+            var colour = kind == 0 ? RoofColour : GableColour;
+            foreach (var (side, dx, dy, dz) in Sides)
+                if (!cells.ContainsKey((x + dx, y + dy, z + dz)) && faces.Count < Render.MaxFacesPerBatch)
+                    faces.Add(WorldFace.CellSide(new System.Numerics.Vector3(x, y, z) * 0.5f, 0.5f, side, colour));
+        }
+        var options = new WorldFaceOptions
+        {
+            Origin = m.Origin,
+            Depth = WorldFaceDepth.TestedOrPlain,
+            OccludedAlpha = 0.3f,
+            CullBackFaces = true,
+        };
+        if (_faces is not { State: WorldFaceBatchState.Live })
+        {
+            _faces?.Dispose();
+            _faces = Render.CreateFaces(faces.ToArray(), options, "Auto Roof preview");
+            if (_faces.State != WorldFaceBatchState.Live) Log.Info($"preview: not shown: {_faces.Reason}: {_faces.Detail}");
+            return;
+        }
+        var result = _faces.SetFaces(faces.ToArray());
+        if (result == WorldFaceBatchReason.None) result = _faces.SetOptions(options);
+        if (result != WorldFaceBatchReason.None) Log.Info($"preview: not shown: {result}: {_faces.Detail}");
+    }
+
+    private void HidePreview()
+    {
+        if (_faces is { State: WorldFaceBatchState.Live } faces) _ = faces.SetOptions(faces.Options with { Hidden = true });
+    }
+
+    private static readonly Color RoofColour = new(80, 200, 255, 90);
+    private static readonly Color GableColour = new(255, 190, 80, 90);
+    private static readonly (WorldCellSide Side, int X, int Y, int Z)[] Sides =
+    [
+        (WorldCellSide.West, -1, 0, 0), (WorldCellSide.East, 1, 0, 0), (WorldCellSide.Down, 0, -1, 0),
+        (WorldCellSide.Up, 0, 1, 0), (WorldCellSide.South, 0, 0, -1), (WorldCellSide.North, 0, 0, 1),
+    ];
 
     private static Aim ReadAim(AimPurpose purpose)
     {
@@ -324,10 +466,11 @@ public sealed class AutoRoofMod : Mod
 
     // ---- The hints (render thread) ----
 
-    // Measured for Material Replacer on the game's build hints at 2560 x 1440, in screen heights. Its lines take the rows
-    // up to 0.2438 above the game's "F  Sample Material"; ours stack above those, at the same spacing.
+    // Measured on the game's build hints at 2560 x 1440, in screen heights: the hints column starts HintLeft right of the
+    // screen's middle, its bottom row at FirstRow. Ours are a block of rows left of that column, from its bottom row up.
     private const float HintLeft = 0.2951f;
-    private const float FirstRow = 0.2723f;
+    private const float FirstRow = 0.1542f;     // the bottom row of the hints column
+    private const float BlockGap = 0.0280f;     // from this mod's lines to the hints column
     private const float RowStep = 0.0285f;
     private const float CapHeight = 0.0194f;    // a key cap: 28 px
     private const float CapRound = 0.0028f;
@@ -347,21 +490,36 @@ public sealed class AutoRoofMod : Mod
     {
         var on = _mode is { On: true } && e.Screen.InGame && e.Screen.Hud is HudScreen.BlueprintMultiTool;
         UpdateKeys(on, e.Screen.Hud);
+        AskPreview(on && !e.MenuOpen);
         if (!on || _mode is not { } mode || e.MenuOpen || e.Capturing) return;
 
         var shape = Shape;
         var aimed = Crosshair.TryGet(out var hit) && hit.IsHit && hit.VoxelMaterial is >= 128;
-        Line(e, FirstRow, _undoKey, "Ctrl+Z", "Undo Roof", mode.Undos > 0);
-        Line(e, FirstRow + RowStep, _pitchKey, "Ctrl+P", "Roof Pitch", true);
-        Line(e, FirstRow + 2 * RowStep, _styleKey, "Ctrl+R", "Roof Style", true);
-        Line(e, FirstRow + 3 * RowStep, _roofKey, "Shift+R", $"Auto Roof: {RoofShape.Name(shape.Style)}, {RoofShape.Name(shape.Pitch)}", aimed);
+        var preview = _preview;
+        (KeyBinding? Key, string Fallback, string Text, bool Bright)[] lines =
+        [
+            (_undoKey, "Ctrl+Z", "Undo Roof", mode.Undos > 0),
+            (_pitchKey, "Ctrl+P", "Roof Pitch", true),
+            (_styleKey, "Ctrl+R", "Roof Style", true),
+            (_roofKey, "Shift+R", $"Auto Roof: {RoofShape.Name(shape.Style)}, {RoofShape.Name(shape.Pitch)}", aimed && preview is not { Ok: false }),
+            (null, "", preview?.Text ?? "", preview?.Ok == true),
+        ];
+        if (lines[^1].Text.Length == 0) lines = lines[..^1];
+        // A block of lines left of the hints column (the game's own and other mods'), ending a gap before it.
+        var widest = lines.Max(l => Line(e, 0, 0, l.Key, l.Fallback, l.Text, l.Bright, draw: false));
+        var left = e.Width / 2f + (HintLeft - BlockGap) * e.Height - widest;
+        for (var i = 0; i < lines.Length; i++)
+            Line(e, left, FirstRow + i * RowStep, lines[i].Key, lines[i].Fallback, lines[i].Text, lines[i].Bright, draw: true);
     }
 
-    /// <summary>One hint: a cap per key of the chord with "+" between them, as the game writes "Z + SPACE", then the text.</summary>
-    private static void Line(RenderFrameEvent e, float row, KeyBinding? binding, string fallback, string text, bool bright)
+    /// <summary>
+    /// One hint at <paramref name="left"/>: a cap per key of the chord with "+" between them, as the game writes
+    /// "Z + SPACE", then the text. Returns its width; with <paramref name="draw"/> off it only measures.
+    /// </summary>
+    private static float Line(RenderFrameEvent e, float left, float row, KeyBinding? binding, string fallback, string text, bool bright, bool draw)
     {
         var h = e.Height;
-        var x = e.Width / 2f + HintLeft * h;
+        var x = left;
         var mid = h - row * h;
         var cap = CapHeight * h;
         var colour = bright ? White : Grey;
@@ -369,23 +527,27 @@ public sealed class AutoRoofMod : Mod
         var keys = (binding?.Key.ToString() ?? fallback).Split('+', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         for (var k = 0; k < keys.Length; k++)
         {
-            if (k > 0) x = Write(e, x + TextGap * h * 0.5f, mid, "+", TextSize * h, colour) + TextGap * h * 0.5f;
+            if (k > 0) x = Write(e, x + TextGap * h * 0.5f, mid, "+", TextSize * h, colour, draw) + TextGap * h * 0.5f;
             var label = keys[k].ToUpperInvariant();
             var letters = e.Draw.MeasureText(label, CapLetters * h);
             var width = Math.Max(cap, letters.Width + 2 * CapPad * h);
-            e.Draw.FillRect(x, mid - cap / 2, x + width, mid + cap / 2, colour, CapRound * h);
-            Write(e, x + (width - letters.Width) / 2, mid, label, CapLetters * h, CapInk);
+            if (draw)
+            {
+                e.Draw.FillRect(x, mid - cap / 2, x + width, mid + cap / 2, colour, CapRound * h);
+                Write(e, x + (width - letters.Width) / 2, mid, label, CapLetters * h, CapInk, draw);
+            }
             x += width;
         }
-        Write(e, x + TextGap * h, mid, text, TextSize * h, colour);
+        return Write(e, x + TextGap * h, mid, text, TextSize * h, colour, draw) - left;
     }
 
     /// <summary>Heavier text, centred on <paramref name="mid"/>; returns where it ends.</summary>
-    private static float Write(RenderFrameEvent e, float x, float mid, string text, float size, Color colour)
+    private static float Write(RenderFrameEvent e, float x, float mid, string text, float size, Color colour, bool draw = true)
     {
         var measured = e.Draw.MeasureText(text, size);
         var top = mid - measured.Height / 2;
         var bold = Math.Max(1f, Bold * e.Height);
+        if (!draw) return x + measured.Width + bold;
         e.Draw.Text(x, top, text, colour, size, TextAlign.Left, TextStyle.Plain, false);
         e.Draw.Text(x + bold, top, text, colour, size, TextAlign.Left, TextStyle.Plain, false);
         return x + measured.Width + bold;

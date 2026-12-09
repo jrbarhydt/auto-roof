@@ -4,6 +4,8 @@ An Enshrouded mod for [Kiln](https://github.com/frostdev-ops/kiln). Build a whol
 
 In build mode, pick any roof piece in the Construction Hammer and a roof material, aim at the top of a wall and press **Shift+R**. The mod finds the walls around the room and roofs them in one go, in the material you picked.
 
+While you aim, a see-through preview shows the roof (blue) and the wall it adds under the roof's ends (amber), and the hints show what it costs and what you have.
+
 | Key | What it does |
 |---|---|
 | Shift+R | Build a roof over the walls you aim at |
@@ -15,7 +17,7 @@ In build mode, pick any roof piece in the Construction Hammer and a roof materia
 - **Hip:** four slopes. On a square room it's a pyramid.
 - **Shed:** one slope, rising from the wall you aim at.
 
-The walls must have the same height all round. Any outline of straight walls works (a rectangle, an L, a T): each wing gets its own roof and they meet in valleys. A shed roof needs a rectangle. The keys work in build mode only, while a roof piece is in the hammer. You can change them in the Kiln menu (Insert), Keys tab.
+The walls must have the same height all round. Any outline of straight walls works (a rectangle, an L, a T): each wing gets its own roof and they meet in valleys. On an L or a T, a shed roofs only the part you aim at, such as a lean-to against the house. The keys work in build mode only, while a roof piece is in the hammer. You can change them in the Kiln menu (Insert), Keys tab.
 
 ## Settings
 
