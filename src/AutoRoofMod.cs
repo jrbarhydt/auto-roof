@@ -502,23 +502,29 @@ public sealed class AutoRoofMod : Mod
     // ---- The hints (render thread) ----
 
     // Measured on the game's build hints at 2560 x 1440, in screen heights: the hints column starts HintLeft right of the
-    // screen's middle; Material Replacer's top row is at FirstRow. Ours are a block of rows left of that column, from that
-    // row up, clear of the game's own Build, Remove and Finish hints below.
+    // screen's middle; Material Replacer's top row is at FirstRow. Ours are a panel left of that column whose bottom is
+    // just under that row, clear of the game's own Build, Remove and Finish hints below. The lines are about 3/4 the size
+    // of the game's hints (the game's: a 28 px cap, 21 px text, rows 41 px apart), as there are many of them.
     private const float HintLeft = 0.2951f;
     private const float FirstRow = 0.2438f;
-    private const float BlockGap = 0.0280f;     // from this mod's lines to the hints column
-    private const float RowStep = 0.0285f;
-    private const float CapHeight = 0.0194f;    // a key cap: 28 px
-    private const float CapRound = 0.0028f;
-    private const float CapLetters = 0.0190f;   // the font size that makes a cap's letters 14 px high
-    private const float CapPad = 0.0035f;       // beside the letters in a wide cap ("ALT", "TAB")
-    private const float TextSize = 0.0280f;     // the font size that makes "Sample Material" 21 px high
-    private const float TextGap = 0.0104f;      // from a cap to its text
-    private const float Bold = 0.0007f;         // the game's text is heavier than Kiln's font: draw it twice, this far apart
+    private const float BlockGap = 0.0280f;     // from the panel to the hints column
+    private const float PanelBottom = FirstRow - 0.0120f;
+    private const float PanelPad = 0.0075f;     // inside the panel, round the lines
+    private const float PanelRound = 0.0070f;
+    private const float RowStep = 0.0222f;
+    private const float CapHeight = 0.0152f;
+    private const float CapRound = 0.0022f;
+    private const float CapLetters = 0.0148f;
+    private const float CapPad = 0.0027f;       // beside the letters in a wide cap ("ALT", "TAB")
+    private const float TextSize = 0.0218f;
+    private const float TextGap = 0.0081f;      // from a cap to its text
+    private const float Bold = 0.0006f;         // the game's text is heavier than Kiln's font: draw it twice, this far apart
 
     private static readonly Color White = new(255, 255, 255, 255);
     private static readonly Color Grey = new(255, 255, 255, 115);
     private static readonly Color CapInk = new(0, 4, 19, 255);
+    private static readonly Color PanelFill = new(8, 12, 22, 165);
+    private static readonly Color PanelEdge = new(255, 255, 255, 45);
 
     /// <summary>From the bottom: Undo Roof, Remove Roof, Roof Pitch, Roof Style, the preview's switch, and Auto Roof with the
     /// style and pitch it would build. Auto Roof and Remove Roof are greyed while the crosshair isn't on a building block,
@@ -543,15 +549,22 @@ public sealed class AutoRoofMod : Mod
             (_showKey, "Shift+P", showPreview ? "Hide Roof Preview" : "Show Roof Preview", true),
             (_roofKey, "Shift+R", RoofText(shape.Style, shape.Pitch), aimed && preview is not { Ok: false }),
         ];
-        // A block of lines left of the hints column (the game's own and other mods'), ending a gap before it. Its width
+        // A panel of lines left of the hints column (the game's own and other mods'), ending a gap before it. Its width
         // is the widest any of its lines can be, so it doesn't jump when the style or pitch changes.
         var widest = lines.Max(l => Line(e, 0, 0, l.Key, l.Fallback, l.Text, l.Bright, draw: false));
         foreach (var style in Enum.GetValues<RoofStyle>())
             foreach (var pitch in Enum.GetValues<RoofPitch>())
                 widest = Math.Max(widest, Line(e, 0, 0, _roofKey, "Shift+R", RoofText(style, pitch), true, draw: false));
-        var left = e.Width / 2f + (HintLeft - BlockGap) * e.Height - widest;
+        var h = e.Height;
+        var right = e.Width / 2f + (HintLeft - BlockGap) * h;
+        var left = right - PanelPad * h - widest;
+        var bottom = h - PanelBottom * h;
+        var top = bottom - (2 * PanelPad + lines.Length * RowStep) * h;
+        e.Draw.FillRect(left - PanelPad * h, top, right, bottom, PanelFill, PanelRound * h);
+        e.Draw.Rect(left - PanelPad * h, top, right, bottom, PanelEdge, 1f, PanelRound * h);
+        var firstRow = PanelBottom + PanelPad + RowStep / 2;
         for (var i = 0; i < lines.Length; i++)
-            Line(e, left, FirstRow + i * RowStep, lines[i].Key, lines[i].Fallback, lines[i].Text, lines[i].Bright, draw: true);
+            Line(e, left, firstRow + i * RowStep, lines[i].Key, lines[i].Fallback, lines[i].Text, lines[i].Bright, draw: true);
     }
 
     private static string RoofText(RoofStyle style, RoofPitch pitch) => $"Auto Roof: {RoofShape.Name(style)}, {RoofShape.Name(pitch)}";
