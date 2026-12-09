@@ -7,5 +7,6 @@
   "apiVersion": "0.2.22",
   "side": "both",
   "clients": "mod",
-  "entryAssembly": "AutoRoof.dll"
+  "entryAssembly": "AutoRoof.dll",
+  "updates": { "provider": "github", "repository": "jrbarhydt/auto-roof" }
 }
