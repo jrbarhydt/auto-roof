@@ -10,6 +10,7 @@ public enum AimPurpose : byte
 {
     Probe = 1,
     Test = 2,
+    Roof = 3,
 }
 
 /// <summary>Why the player's game sent no hit.</summary>
@@ -38,4 +39,42 @@ public sealed record Aim(AimPurpose Purpose, AimProblem Problem, WorldPosition A
         w.Byte((byte)Purpose).Byte((byte)Problem).Position(At).Single(NormalX).Single(NormalY).Single(NormalZ).Byte(Material);
     public static Aim Decode(ref NetReader r) =>
         new((AimPurpose)r.Byte(), (AimProblem)r.Byte(), r.Position3(), r.Single(), r.Single(), r.Single(), r.Byte());
+}
+
+/// <summary>Player to server: build a roof over the walls under <see cref="Aim"/>, with these settings.</summary>
+public sealed record RoofRequest(Aim Aim, RoofShape Shape) : INetMessage<RoofRequest>
+{
+    public void Encode(NetWriter w)
+    {
+        Aim.Encode(w);
+        w.Byte((byte)Shape.Style).Byte((byte)Shape.Pitch).Byte((byte)Shape.Out).Byte((byte)Shape.Down).Byte((byte)Shape.Overhang);
+    }
+
+    public static RoofRequest Decode(ref NetReader r)
+    {
+        var aim = Aim.Decode(ref r);
+        return new(aim, new RoofShape((RoofStyle)r.Byte(), (RoofPitch)r.Byte(), r.Byte(), r.Byte(), r.Byte()));
+    }
+}
+
+/// <summary>Player to server: take back my last roof.</summary>
+public sealed record UndoRequest(byte Reserved) : INetMessage<UndoRequest>
+{
+    public void Encode(NetWriter w) => w.Byte(Reserved);
+    public static UndoRequest Decode(ref NetReader r) => new(r.Byte());
+}
+
+/// <summary>Server to player, when it changes: whether they're in build mode with a roof piece in the hammer, the roof
+/// material picked, and how many roofs they can take back.</summary>
+public sealed record RoofMode(bool On, string Material, byte Undos) : INetMessage<RoofMode>
+{
+    public void Encode(NetWriter w) => w.Bool(On).String(Material).Byte(Undos);
+    public static RoofMode Decode(ref NetReader r) => new(r.Bool(), r.String(120), r.Byte());
+}
+
+/// <summary>Server to player: a line to show on screen.</summary>
+public sealed record Notice(string Text, byte Kind) : INetMessage<Notice>
+{
+    public void Encode(NetWriter w) => w.String(Text).Byte(Kind);
+    public static Notice Decode(ref NetReader r) => new(r.String(300), r.Byte());
 }

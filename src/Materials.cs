@@ -2,13 +2,17 @@ using Kiln;
 
 namespace AutoRoof;
 
-/// <summary>Which block item places each building material, from the server's items, for names in the log and in chat.</summary>
+/// <summary>Which block item places each building material, from the server's items, for names in the log and in chat, and
+/// to pay for gable ends in the wall's own material.</summary>
 internal sealed class Materials(Logger log)
 {
     private Dictionary<byte, ItemInfo>? _byMaterial;
 
+    /// <summary>The block item that places this material, or null when there is none (or the items aren't loaded yet).</summary>
+    public ItemInfo? ItemFor(byte material) => Load()?.GetValueOrDefault(material);
+
     public string NameOf(byte material) =>
-        Load()?.GetValueOrDefault(material) is { } item ? item.DisplayName ?? item.Name : $"material {material}";
+        ItemFor(material) is { } item ? item.DisplayName ?? item.Name : $"material {material}";
 
     private Dictionary<byte, ItemInfo>? Load()
     {

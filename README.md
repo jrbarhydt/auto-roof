@@ -2,4 +2,35 @@
 
 An Enshrouded mod for [Kiln](https://github.com/frostdev-ops/kiln). Build a whole roof over a building at once.
 
-Work in progress: it doesn't build roofs yet.
+In build mode, pick any roof piece in the Construction Hammer and a roof material, aim at the top of a wall and press **Shift+R**. The mod finds the walls around the room and roofs them in one go, in the material you picked.
+
+| Key | What it does |
+|---|---|
+| Shift+R | Build a roof over the walls you aim at |
+| Ctrl+R | Switch the style: gable, hip or shed |
+| Ctrl+P | Switch the pitch: 45° (as the game's roofs), low or steep |
+| Ctrl+Z | Take back your last roof and get its blocks back |
+
+- **Gable:** two slopes meeting at a ridge along the long side. The end walls are built up to the roof in their own material.
+- **Hip:** four slopes. On a square room it's a pyramid.
+- **Shed:** one slope, rising from the wall you aim at.
+
+The walls must go round a rectangle and have the same height all round. The keys work in build mode only, while a roof piece is in the hammer. You can change them in the Kiln menu (Insert), Keys tab.
+
+## Settings
+
+In the Kiln menu (Insert), or in `auto-roof-client.json` in Kiln's config folder:
+
+- How far the eaves reach out past the walls (2 blocks to start with), and whether they carry the roof's slope straight on (on) or end a set number of blocks below the wall top: fewer gives a flared eave, more a skirt.
+- How far a gable or shed roof reaches past its end walls (1 block).
+
+## Cost
+
+Each block of roof costs one block of its material, as with the game's own roof pieces, taken from your bag first and then the base's Magic chests. Blocks already in the way (a chimney, say) are left as they are and cost nothing. Taking a roof back gives its blocks back.
+
+Roofs are built inside a base only. You need the server's right to edit bases, and Kiln's protected areas keep strangers out. In Kiln's creative mode, roofs are free.
+
+## Commands
+
+- `/roof [gable|hip|shed] [45|low|steep] [out] [down] [overhang]`: the same, from chat.
+- `/roofundo`: take back your last roof.

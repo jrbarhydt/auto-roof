@@ -5,16 +5,17 @@ namespace AutoRoof;
 /// <summary>
 /// /rooftest (admin): writes small sample roof slopes on clear ground the player aims at, inside their base, in the roof
 /// material picked in build mode, so we can see which pitches the game's mesh draws as smooth slopes. /roofundo takes
-/// the last set back. Like the game's own roof pieces (read with /roofprobe), each column holds one cell, at fill 0.
+/// the last set back (<see cref="History"/>). Like the game's own roof pieces (read with /roofprobe), each column holds one cell, at fill 0.
 /// The samples stand in a row across the player's view, each rising away from the player, and are written in one
 /// transaction: one undo removes them all.
 /// </summary>
-internal sealed class RoofTest(Materials materials, Logger log)
+internal sealed class RoofTest(Materials materials, History history, Logger log)
 {
     private const int Width = 4;           // cells across each sample
     private const int Gap = 2;             // cells between samples
     private const double MaxDistance = 40; // metres from the player to the aimed point
     private const string Label = "auto-roof test";
+    public const string What = "roof test";
 
     /// <summary>A sample slope: how many columns deep, and the heights (cells above the ground) filled in column i,
     /// counted from the low edge.</summary>
@@ -28,11 +29,6 @@ internal sealed class RoofTest(Materials materials, Logger log)
         new("1:2 steep, two cells per column", 5, i => [2 * i, 2 * i + 1]),
         new("flared eave (2:1, then 45°)", 10, i => [i < 4 ? i / 2 : i - 2]),
     ];
-
-    // Tick thread only: each player's test transactions, newest last.
-    private readonly Dictionary<EntityId, Stack<long>> _undo = [];
-
-    public void Forget(EntityId player) => _undo.Remove(player);
 
     public async Task Run(EntityId player, Aim aim)
     {
@@ -189,42 +185,12 @@ internal sealed class RoofTest(Materials materials, Logger log)
         {
             var id = transaction.Commit();
             log.Info($"test: transaction {id} committed with {written} of {plans.Count} samples");
-            if (id != 0)
-            {
-                if (!_undo.TryGetValue(player, out var stack)) _undo[player] = stack = new Stack<long>();
-                stack.Push(id);
-            }
+            if (id != 0) history.Add(player, new History.Entry(id, What, [], plans.Sum(s => s.Cells.Count)));
         }
 
         Chat.Tell(player, written == plans.Count
-            ? $"Roof test: {written} samples in {materials.NameOf(material)}, left to right: {string.Join("; ", plans.Select(s => s.Sample.Name))}. /roofundo takes them back."
-            : $"Roof test stopped after {written} of {plans.Count} samples; the log says why. /roofundo takes them back.");
-    }
-
-    public async Task Undo(EntityId player)
-    {
-        try
-        {
-            if (!_undo.TryGetValue(player, out var stack) || !stack.TryPop(out var id))
-            {
-                Chat.Tell(player, "No roof test to undo.");
-                return;
-            }
-            var r = await Build.UndoEntry(id);
-            if (r is null)
-            {
-                log.Info($"test: undo {id}: no result");
-                Chat.Tell(player, "Undo failed; the log says why.");
-                return;
-            }
-            log.Info($"test: undo {id}: restored {r.CellsRestored}, kept {r.CellsKept} (changed since), complete {r.Complete}, reason \"{r.Reason}\"");
-            Chat.Tell(player, r.Complete ? "Roof test taken back." : $"Roof test taken back, except {r.CellsKept} cells changed since.");
-        }
-        catch (Exception e)
-        {
-            log.Warn($"test: undo: {e.GetType().Name}: {e.Message}");
-            Chat.Tell(player, "Undo failed; the log says why.");
-        }
+            ? $"Roof test: {written} samples in {materials.NameOf(material)}, left to right: {string.Join("; ", plans.Select(s => s.Sample.Name))}. Ctrl+Z in build mode, or /roofundo, takes them back."
+            : $"Roof test stopped after {written} of {plans.Count} samples; the log says why. Ctrl+Z in build mode, or /roofundo, takes them back.");
     }
 
     private static int Index(CellBox box, CellPos c) => (c.X - box.X) + box.SizeX * ((c.Y - box.Y) + box.SizeY * (c.Z - box.Z));
