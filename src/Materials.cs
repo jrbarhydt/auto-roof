@@ -11,6 +11,10 @@ internal sealed class Materials(Logger log)
     /// <summary>The block item that places this material, or null when there is none (or the items aren't loaded yet).</summary>
     public ItemInfo? ItemFor(byte material) => Load()?.GetValueOrDefault(material);
 
+    /// <summary>A roof material: its block item's name says Roof ("Desert Shingle Roof Block").</summary>
+    public bool IsRoof(byte material) =>
+        ItemFor(material) is { } item && ((item.DisplayName ?? "") + " " + item.Name).Contains("Roof", StringComparison.OrdinalIgnoreCase);
+
     public string NameOf(byte material) =>
         ItemFor(material) is { } item ? item.DisplayName ?? item.Name : $"material {material}";
 

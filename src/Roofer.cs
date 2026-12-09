@@ -64,7 +64,8 @@ internal sealed class Roofer(Materials materials, BuildSelection selection, Hist
         if (shape.Style == RoofStyle.Shed && !footprint.IsRectangle)
             return ("A shed roof needs walls round a rectangle. Try a gable or hip roof (Ctrl+R).", false);
         var (dx, dz) = me is { } at ? (aim.At.X - at.X, aim.At.Z - at.Z) : (1.0, 0.0);
-        var plan = RoofPlanner.Plan(footprint, shape, picked.Material, Math.Abs(dx) >= Math.Abs(dz), NearestSide(footprint.Bounds, aimed));
+        var gable = GableWall(footprint);
+        var plan = RoofPlanner.Plan(footprint, shape, picked.Material, gable, Math.Abs(dx) >= Math.Abs(dz), NearestSide(footprint.Bounds, aimed));
         log.Info($"roof: plan {plan.Summary}");
         if (plan.Cells.Count > MaxCells) return ($"That roof is too big ({plan.Cells.Count} blocks; {MaxCells} at most).", false);
 
@@ -185,6 +186,21 @@ internal sealed class Roofer(Materials materials, BuildSelection selection, Hist
         history.Add(player, new History.Entry(id0, What, paid, r.CellsChanged));
         var cost = creative ? "free in creative mode" : string.Join(", ", needs.Select(n => $"{n.Value} {materials.NameOf(n.Key)}"));
         return ($"{RoofShape.Name(shape.Style)} roof built: {total} blocks ({cost}).", true);
+    }
+
+    /// <summary>
+    /// The cell gable ends are built in: the commonest top cell of the outer walls that isn't a roof material, so a
+    /// beam, a trim or roof cells on a wall top don't end up in the gable (roof cells there would mesh as a second roof).
+    /// </summary>
+    private Voxel GableWall(Footprint footprint)
+    {
+        var counts = footprint.Edge.Values.GroupBy(v => v.Raw).Select(g => (Cell: g.First(), Count: g.Count()))
+            .OrderByDescending(g => g.Count).ToList();
+        var pick = counts.FirstOrDefault(g => !materials.IsRoof(g.Cell.Material));
+        var cell = pick.Count > 0 ? pick.Cell : counts[0].Cell;
+        log.Info($"roof: wall tops {string.Join(", ", counts.Select(g => $"{materials.NameOf(g.Cell.Material)} fill {g.Cell.Fill} x{g.Count}"))}; " +
+                 $"gable ends in {materials.NameOf(cell.Material)} fill {cell.Fill}");
+        return cell;
     }
 
     /// <summary>The base's magic chests the player may take from and give to.</summary>

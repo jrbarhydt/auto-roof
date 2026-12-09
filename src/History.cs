@@ -25,6 +25,27 @@ internal sealed class History(Logger log)
 
     public void Forget(EntityId player) => _entries.Remove(player);
 
+    /// <summary>
+    /// The player's newest building change in Kiln's journal when it isn't one of ours (another mod's, with the player as
+    /// its builder), else null. Ctrl+Z is shared with other mods: each takes back only its own newest change, so one press
+    /// undoes one change, newest first.
+    /// </summary>
+    public JournalInfo? NewestOther(EntityId player)
+    {
+        if (!_entries.TryGetValue(player, out var list) || list.Count == 0) return null;
+        var journal = Build.History(Build.JournalOwner(new BuildOptions { Actor = player }));
+        var newest = journal.Count == 0 ? null : journal.MaxBy(e => e.Id);
+        return newest is null || IsOurs(newest.Label) || list.Any(e => e.JournalId == newest.Id) ? null : newest;
+    }
+
+    /// <summary>The labels this mod writes with (<see cref="Roofer"/>, <see cref="RoofTest"/>).</summary>
+    private static bool IsOurs(string? label) => label?.StartsWith("auto-roof", StringComparison.Ordinal) == true;
+
+    /// <summary>The top of the player's journal, newest first, for the log.</summary>
+    public static string Journal(EntityId player) => string.Join("; ",
+        Build.History(Build.JournalOwner(new BuildOptions { Actor = player })).OrderByDescending(e => e.Id).Take(3)
+            .Select(e => $"{e.Id} \"{e.Label}\" {e.Kind} {e.Cells} cells"));
+
     /// <summary>Takes back the player's newest entry; <paramref name="chests"/> are where a refund goes when the bag is full.</summary>
     public async Task<string> Undo(EntityId player, Func<IReadOnlyList<EntityId>> chests)
     {

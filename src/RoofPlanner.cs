@@ -8,10 +8,10 @@ internal sealed record RoofPlan(Dictionary<CellPos, Voxel> Cells, CellBox Box, s
 /// <summary>
 /// Works out a roof over a <see cref="Footprint"/>, the way the game's own roof pieces are made (docs/roof-pieces.md):
 /// one cell per column, at fill 0, its height the steps in from the nearest eave. Each wing of the footprint gets its own
-/// roof and each column takes the highest of them, so where two wings meet their roofs cross in valleys, as the game's
-/// inner corner piece does. At the wall's top outer edge the roof sits on the wall top. Eaves run out and down from
-/// there; past the end walls the slope carries on (overhang). Outer walls under the roof are built up to it in their
-/// own cell (gable ends).
+/// roof; a later wing's roof runs into the earlier ones and stops where they cover it (<see cref="Join"/>), so where two
+/// wings meet their roofs cross in valleys, as the game's inner corner piece does. At the wall's top outer edge the roof sits on the wall top. Eaves run out and down from
+/// there; past the end walls the slope carries on (overhang). Outer walls under the roof are built up to it (gable
+/// ends), all in one wall cell the caller picks.
 /// </summary>
 internal static class RoofPlanner
 {
@@ -20,10 +20,11 @@ internal static class RoofPlanner
 
     /// <param name="squareRidgeAlongX">Gable on a square wing: the ridge runs along x.</param>
     /// <param name="shedLowSide">Shed: the low side (0-3, as <see cref="SideNames"/>), the wall the player aimed at.</param>
-    public static RoofPlan Plan(Footprint footprint, RoofShape shape, byte material, bool squareRidgeAlongX, int shedLowSide)
+    public static RoofPlan Plan(Footprint footprint, RoofShape shape, byte material, Voxel gableWall, bool squareRidgeAlongX, int shedLowSide)
     {
         var heights = new Dictionary<(int X, int Z), int>();
         var wings = new List<string>();
+        var earlier = new List<Rect>();
         foreach (var wing in footprint.Wings)
         {
             var ridgeAlongX = wing.SizeX != wing.SizeZ ? wing.SizeX > wing.SizeZ : squareRidgeAlongX;
@@ -33,9 +34,10 @@ internal static class RoofPlanner
                 RoofStyle.Shed => [shedLowSide],
                 _ => ridgeAlongX ? [2, 3] : [0, 1],
             };
-            wings.Add($"{wing} eaves {string.Join("+", eaves.Select(s => SideNames[s]))}");
-            foreach (var (column, h) in Wing(wing, footprint.Top, shape, eaves))
-                heights[column] = heights.TryGetValue(column, out var had) ? Math.Max(had, h) : h;
+            var own = Wing(wing, footprint.Top, shape, eaves).ToDictionary(c => c.Column, c => c.Height);
+            var used = Join(heights, own);
+            wings.Add($"{wing} eaves {string.Join("+", eaves.Select(s => SideNames[s]))}{(earlier.Count == 0 ? "" : $", {used} of {own.Count} columns used")}");
+            earlier.Add(wing);
         }
 
         var cells = new Dictionary<CellPos, Voxel>();
@@ -49,12 +51,12 @@ internal static class RoofPlanner
             for (var y = h; y <= Math.Max(h, highest - 1); y++) cells[new CellPos(x, y, z)] = roof;
         }
 
-        // Gable ends: each outer wall column goes up to the roof, in its own cell.
+        // Gable ends: each outer wall column goes up to the roof, all in one wall cell.
         var gable = 0;
-        foreach (var ((x, z), wall) in footprint.Edge)
+        foreach (var (x, z) in footprint.Edge.Keys)
             if (heights.TryGetValue((x, z), out var h))
                 for (var y = footprint.Top + 1; y < h; y++)
-                    if (cells.TryAdd(new CellPos(x, y, z), wall)) gable++;
+                    if (cells.TryAdd(new CellPos(x, y, z), gableWall)) gable++;
 
         var (minX, maxX) = (cells.Keys.Min(c => c.X), cells.Keys.Max(c => c.X));
         var (minY, maxY) = (cells.Keys.Min(c => c.Y), cells.Keys.Max(c => c.Y));
@@ -62,6 +64,30 @@ internal static class RoofPlanner
         var box = new CellBox(minX, minY, minZ, maxX - minX + 1, maxY - minY + 1, maxZ - minZ + 1);
         var summary = $"{shape}; {string.Join("; ", wings)}; {cells.Count - gable} roof cells and {gable} gable cells in {box}";
         return new RoofPlan(cells, box, summary);
+    }
+
+    /// <summary>
+    /// Adds a later wing's roof to the roof so far. It starts from its own columns, the ones no earlier roof reaches
+    /// (eaves included), and spreads into the earlier roof only while it is the higher one, so it runs into the main roof and stops where
+    /// the main roof covers it. Without that, a wing that reaches across the main roof would come out of the far side
+    /// as a gable end sticking out of the eave. Returns how many of its columns it set.
+    /// </summary>
+    private static int Join(Dictionary<(int X, int Z), int> heights, Dictionary<(int X, int Z), int> own)
+    {
+        bool Higher((int X, int Z) c) => !heights.TryGetValue(c, out var had) || own[c] > had;
+        var queue = new Queue<(int X, int Z)>(own.Keys.Where(c => !heights.ContainsKey(c)));
+        var seen = new HashSet<(int, int)>(queue);
+        while (queue.TryDequeue(out var c))
+        {
+            heights[c] = own[c];
+            foreach (var n in new[] { (c.X - 1, c.Z), (c.X + 1, c.Z), (c.X, c.Z - 1), (c.X, c.Z + 1) })
+                if (own.ContainsKey(n) && !seen.Contains(n) && Higher(n))
+                {
+                    seen.Add(n);
+                    queue.Enqueue(n);
+                }
+        }
+        return seen.Count;
     }
 
     /// <summary>The roof height of every column one wing covers, eaves and overhangs included.</summary>

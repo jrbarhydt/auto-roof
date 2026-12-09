@@ -50,7 +50,7 @@ public sealed class AutoRoofMod : Mod
             .Register<AimRequest>((m, _) => SendAim(m.Purpose), NetDirection.ToClient)
             .Register<Aim>((m, ctx) => Context.Scheduler.Post(() => OnAim(ctx.Player, m)), NetDirection.ToServer)
             .Register<RoofRequest>((m, ctx) => Context.Scheduler.Post(() => _ = BuildByKey(ctx.Player, m)), NetDirection.ToServer)
-            .Register<UndoRequest>((m, ctx) => Context.Scheduler.Post(() => _ = Undo(ctx.Player, toast: true)), NetDirection.ToServer)
+            .Register<UndoRequest>((m, ctx) => Context.Scheduler.Post(() => _ = UndoByKey(ctx.Player)), NetDirection.ToServer)
             .Register<RoofMode>((m, _) => _mode = m, NetDirection.ToClient)
             .Register<Notice>((m, _) => Hud.Toast(m.Text, (ToastKind)m.Kind), NetDirection.ToClient);
 
@@ -108,8 +108,9 @@ public sealed class AutoRoofMod : Mod
         foreach (var player in Players.All)
         {
             var now = _selection!.Read(player.Entity);
-            var message = new RoofMode(now.RoofShape, now.Material == 0 ? "" : _materials!.NameOf(now.Material),
-                (byte)Math.Min(255, _history!.Count(player.Entity)));
+            // Undo Roof is greyed while another mod's change is the newest: Ctrl+Z would take that back first.
+            var undos = _history!.NewestOther(player.Entity) is null ? _history.Count(player.Entity) : 0;
+            var message = new RoofMode(now.RoofShape, now.Material == 0 ? "" : _materials!.NameOf(now.Material), (byte)Math.Min(255, undos));
             if (_told.TryGetValue(player.Entity, out var had) && had == message) continue;
             if (_channel!.SendTo(player.Entity, message)) _told[player.Entity] = message;
         }
@@ -194,6 +195,18 @@ public sealed class AutoRoofMod : Mod
         }
         var (text, built) = await _roofer!.Run(player, request.Aim, request.Shape);
         Tell(player, text, built ? ToastKind.Success : ToastKind.Warning);
+    }
+
+    /// <summary>Ctrl+Z, which other mods may share: only when the player's newest building change is a roof.</summary>
+    private async Task UndoByKey(EntityId player)
+    {
+        Log.Info($"player {player.Value}: undo pressed; journal {History.Journal(player)}");
+        if (_history!.NewestOther(player) is { } other)
+        {
+            Log.Info($"player {player.Value}: undo pressed, but their newest change is journal {other.Id} \"{other.Label}\" ({other.Owner}), not a roof: left to its mod");
+            return;
+        }
+        await Undo(player, toast: true);
     }
 
     private async Task Undo(EntityId player, bool toast)
