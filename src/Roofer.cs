@@ -134,14 +134,14 @@ internal sealed class Roofer(Materials materials, BuildSelection selection, Hist
     }
 
     /// <summary>What pays for each material: the roof item picked, or the block item of a wall's material. Null and why not.</summary>
-    private (List<(ItemId Item, int Count, string Name)>? Bill, string Why) Bill(Ready ready)
+    private (List<(ItemId Item, int Count, string Name, byte Material)>? Bill, string Why) Bill(Ready ready)
     {
-        var bill = new List<(ItemId Item, int Count, string Name)>();
+        var bill = new List<(ItemId Item, int Count, string Name, byte Material)>();
         foreach (var (material, count) in ready.Needs)
         {
             var item = material == ready.Picked.Material ? new ItemId(ready.Picked.RoofItem) : materials.ItemFor(material)?.Id;
             if (item is not { } id) return (null, $"Nothing pays for {materials.NameOf(material)}, so the roof can't be built.");
-            bill.Add((id, count, materials.NameOf(material)));
+            bill.Add((id, count, materials.NameOf(material), material));
         }
         return (bill, "");
     }
@@ -157,7 +157,7 @@ internal sealed class Roofer(Materials materials, BuildSelection selection, Hist
         var creative = Creative.IsOn(player);
         var chests = Chests(player, ready.Home);
         var ledger = new Ledger(log);
-        var paid = new List<(ItemId, int)>();
+        var paid = new List<Payment>();
         if (!creative)
         {
             var (bill, cannot) = Bill(ready);
@@ -173,14 +173,14 @@ internal sealed class Roofer(Materials materials, BuildSelection selection, Hist
                 log.Info($"roof: refused: {text} (bag and {chests.Count} magic chests)");
                 return ($"Not enough blocks: {text}.", false);
             }
-            foreach (var (item, count, _) in bill)
+            foreach (var (item, count, _, material) in bill)
             {
                 if (await ledger.Take(player, chests, item, count) != 0)
                 {
                     await ledger.Rollback();
                     return ("Couldn't take the blocks; nothing was built. The log says why.", false);
                 }
-                paid.Add((item, count));
+                paid.Add(new Payment(item, count, material));
             }
         }
 
@@ -287,14 +287,10 @@ internal sealed class Roofer(Materials materials, BuildSelection selection, Hist
         var before = Kiln.Build.Read(box);
         var air = new Voxel[before.Length];
         var mask = new bool[before.Length];
-        var ours = 0;
         foreach (var (c, written) in cells)
-        {
-            var i = Index(box, c);
-            if (before[i].Raw != written.Raw) continue;
-            mask[i] = true;
-            ours++;
-        }
+            if (before[Index(box, c)].Raw == written.Raw) mask[Index(box, c)] = true;
+        var tally = Tally.Of(cells, box, before);
+        var ours = tally.TotalIntact;
         var changed = cells.Count - ours;
         log.Info($"remove: {ours} cells as written, {changed} changed since");
         if (ours == 0)
@@ -316,15 +312,16 @@ internal sealed class Roofer(Materials materials, BuildSelection selection, Hist
             return (r.Refusal == BuildRefusal.Changed ? "Something changed there while removing. Try again." : $"The roof wasn't removed ({r.Refusal}).", false);
         records.Remove(key);
 
-        // The refund: what was paid, the share of the cells removed, rounded down.
+        // The refund: of what was paid for each material, the share of its cells removed, rounded down.
         var ledger = new Ledger(log);
         var lost = 0;
         var back = 0;
-        foreach (var paid in record.Paid)
+        foreach (var paid in RoofRecords.Payments(record))
         {
-            var count = (int)((long)paid.Count * ours / cells.Count);
+            var count = tally.Refund(paid);
+            log.Info($"remove: refund {count} of {paid.Count} x {paid.Item} (material {paid.Material})");
             if (count <= 0) continue;
-            lost += await ledger.Put(player, chests, new ItemId(paid.Item), count);
+            lost += await ledger.Put(player, chests, paid.Item, count);
             back += count;
         }
         if (lost > 0) log.Warn($"remove: {lost} refunded blocks didn't fit anywhere");

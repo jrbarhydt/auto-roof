@@ -10,7 +10,7 @@ namespace AutoRoof;
 internal sealed class History(RoofRecords records, Logger log)
 {
     /// <summary><paramref name="Record"/>: the roof's key in <see cref="RoofRecords"/>, dropped when it's taken back.</summary>
-    public sealed record Entry(long JournalId, string What, IReadOnlyList<(ItemId Item, int Count)> Paid, long Cells, string? Record = null);
+    public sealed record Entry(long JournalId, string What, IReadOnlyList<Payment> Paid, long Cells, string? Record = null);
 
     private const int MaxEntries = 32;
     private readonly Dictionary<EntityId, List<Entry>> _entries = [];
@@ -74,6 +74,8 @@ internal sealed class History(RoofRecords records, Logger log)
 
     private async Task<string> TakeBack(EntityId player, Entry entry, Func<IReadOnlyList<EntityId>> chests, string done)
     {
+        // A roof kept in the records: count, by material, the cells still as built, which are the ones the undo takes back.
+        var tally = entry.Record is { } kept && records.CellsOf(kept) is { } cells ? await RoofRecords.Count(cells) : null;
         var r = await Build.UndoEntry(entry.JournalId);
         if (r is null)
         {
@@ -84,13 +86,20 @@ internal sealed class History(RoofRecords records, Logger log)
                  $"complete {r.Complete}, reason \"{r.Reason}\"");
         if (entry.Record is { } key) records.Remove(key);
 
-        // A refund for the cells taken back: all of it when complete, else the same share of each item, rounded down.
+        // A refund for the cells taken back: all of it when complete; else, for a kept roof, each material's share of its
+        // cells still as built, and otherwise the same share of each item; rounded down.
+        if (tally is not null)
+            log.Info($"undo {entry.JournalId}: cells as built by material {string.Join(", ", tally.Written.Select(w => $"{w.Key}: {tally.Intact.GetValueOrDefault(w.Key)} of {w.Value}"))}");
         var ledger = new Ledger(log);
         var lost = 0;
-        foreach (var (item, count) in entry.Paid)
+        foreach (var paid in entry.Paid)
         {
-            var back = r.Complete || entry.Cells <= 0 ? count : (int)(count * Math.Min(1.0, (double)r.CellsRestored / entry.Cells));
-            lost += await ledger.Put(player, chests(), item, back);
+            var back = r.Complete ? paid.Count
+                : tally is not null && tally.TotalIntact == r.CellsRestored ? tally.Refund(paid)
+                : entry.Cells <= 0 ? paid.Count
+                : (int)(paid.Count * Math.Min(1.0, (double)r.CellsRestored / entry.Cells));
+            log.Info($"undo {entry.JournalId}: refund {back} of {paid.Count} x {paid.Item} (material {paid.Material})");
+            if (back > 0) lost += await ledger.Put(player, chests(), paid.Item, back);
         }
         if (lost > 0) log.Warn($"undo {entry.JournalId}: {lost} refunded blocks didn't fit anywhere");
         var name = entry.What == RoofTest.What ? "Roof test" : "Roof";

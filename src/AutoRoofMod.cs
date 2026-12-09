@@ -502,13 +502,12 @@ public sealed class AutoRoofMod : Mod
     // ---- The hints (render thread) ----
 
     // Measured on the game's build hints at 2560 x 1440, in screen heights: the hints column starts HintLeft right of the
-    // screen's middle; Material Replacer's top row is at FirstRow. Ours are a panel left of that column whose bottom is
-    // just under that row, clear of the game's own Build, Remove and Finish hints below. The lines are about 3/4 the size
-    // of the game's hints (the game's: a 28 px cap, 21 px text, rows 41 px apart), as there are many of them.
+    // screen's middle. Ours are a panel just left of that column (other mods may put a panel in it), its bottom PanelBottom
+    // up, clear of the game's own Build, Remove and Finish hints below. The lines are about 3/4 the size of the game's
+    // hints (the game's: a 28 px cap, 21 px text, rows 41 px apart), as there are many of them.
     private const float HintLeft = 0.2951f;
-    private const float FirstRow = 0.2438f;
-    private const float BlockGap = 0.0280f;     // from the panel to the hints column
-    private const float PanelBottom = FirstRow - 0.0120f;
+    private const float BlockGap = 0.0135f;     // from the panel to the hints column's lines
+    private const float PanelBottom = 0.2318f;
     private const float PanelPad = 0.0075f;     // inside the panel, round the lines
     private const float PanelRound = 0.0070f;
     private const float RowStep = 0.0222f;

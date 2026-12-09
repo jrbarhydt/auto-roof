@@ -24,6 +24,39 @@ public sealed class RoofPaid
 {
     public uint Item { get; set; }
     public int Count { get; set; }
+
+    /// <summary>The material the item paid for (0 in records kept before it was).</summary>
+    public byte Material { get; set; }
+}
+
+/// <summary>A payment for one material of a roof.</summary>
+public readonly record struct Payment(ItemId Item, int Count, byte Material);
+
+/// <summary>A roof's cells by material: how many were written, and how many still hold what was written.</summary>
+public sealed record Tally(Dictionary<byte, int> Written, Dictionary<byte, int> Intact)
+{
+    public int TotalWritten => Written.Values.Sum();
+    public int TotalIntact => Intact.Values.Sum();
+
+    /// <summary>What comes back of a payment when the intact cells go: its material's intact share, rounded down.
+    /// A payment without a material gets the share of all cells.</summary>
+    public int Refund(Payment paid) => paid.Material != 0 && Written.TryGetValue(paid.Material, out var written) && written > 0
+        ? (int)((long)paid.Count * Intact.GetValueOrDefault(paid.Material) / written)
+        : (int)((long)paid.Count * TotalIntact / Math.Max(1, TotalWritten));
+
+    /// <summary>The cells of <paramref name="cells"/> that <paramref name="now"/> (read over <paramref name="box"/>) still
+    /// holds as written.</summary>
+    public static Tally Of(List<(CellPos Cell, Voxel Written)> cells, CellBox box, Voxel[] now)
+    {
+        var tally = new Tally([], []);
+        foreach (var (c, v) in cells)
+        {
+            tally.Written[v.Material] = tally.Written.GetValueOrDefault(v.Material) + 1;
+            if (box.Contains(c) && now[RoofRecords.Index(box, c)].Raw == v.Raw)
+                tally.Intact[v.Material] = tally.Intact.GetValueOrDefault(v.Material) + 1;
+        }
+        return tally;
+    }
 }
 
 /// <summary>
@@ -38,7 +71,7 @@ internal sealed class RoofRecords(Logger log)
     public static bool Ready => Saves.WorldDataReady;
 
     /// <summary>Keeps a roof just built: the cells where <paramref name="mask"/> is set. Its key, or null when it couldn't.</summary>
-    public string? Add(CellBox box, Voxel[] cells, bool[] mask, IEnumerable<(ItemId Item, int Count)> paid)
+    public string? Add(CellBox box, Voxel[] cells, bool[] mask, IEnumerable<Payment> paid)
     {
         if (!Ready)
         {
@@ -63,7 +96,7 @@ internal sealed class RoofRecords(Logger log)
         {
             X = box.X, Y = box.Y, Z = box.Z,
             Cells = Convert.ToBase64String(bytes.ToArray()),
-            Paid = paid.Select(p => new RoofPaid { Item = p.Item.Value, Count = p.Count }).ToList(),
+            Paid = paid.Select(p => new RoofPaid { Item = p.Item.Value, Count = p.Count, Material = p.Material }).ToList(),
             Built = DateTime.UtcNow.ToString("u"),
         };
         var key = Prefix + Guid.NewGuid().ToString("N");
@@ -91,6 +124,34 @@ internal sealed class RoofRecords(Logger log)
         }
         return best;
     }
+
+    /// <summary>A kept roof's cells, or null when there's no such record.</summary>
+    public List<(CellPos Cell, Voxel Written)>? CellsOf(string key)
+    {
+        if (!Ready) return null;
+        try
+        {
+            return WorldData.TryGet(key, out RoofRecord? record) && record is not null ? Decode(record) : null;
+        }
+        catch (Exception e)
+        {
+            log.Warn($"roof records: {key} unreadable: {e.GetType().Name}: {e.Message}");
+            return null;
+        }
+    }
+
+    /// <summary>Reads the world over a roof's cells and tallies them; null when the area doesn't load.</summary>
+    public static async Task<Tally?> Count(List<(CellPos Cell, Voxel Written)> cells)
+    {
+        var box = Box(cells);
+        if (!await Build.Load(box)) return null;
+        return Tally.Of(cells, box, Build.Read(box));
+    }
+
+    public static IEnumerable<Payment> Payments(RoofRecord record) =>
+        record.Paid.Select(p => new Payment(new ItemId(p.Item), p.Count, p.Material));
+
+    public static int Index(CellBox box, CellPos c) => (c.X - box.X) + box.SizeX * ((c.Y - box.Y) + box.SizeY * (c.Z - box.Z));
 
     public void Remove(string key)
     {
