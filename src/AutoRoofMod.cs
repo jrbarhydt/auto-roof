@@ -102,6 +102,20 @@ public sealed class AutoRoofMod : Mod
 
     // ---- On the server ----
 
+    /// <summary>
+    /// The hammer's own place and remove, as Kiln reports them, with Kiln's facts about the block there: to find out
+    /// why roof cells this mod wrote can't be removed with the hammer after a restart.
+    /// </summary>
+    [Subscribe]
+    private void OnBuild(BuildEvent e)
+    {
+        if (e.TerraformType != 0) return;
+        var item = e.ItemId == 0 ? "none" : Items.Get(new ItemId(e.ItemId))?.Name ?? $"{e.ItemId:x8}";
+        var block = Build.Available ? Probe.Describe(Build.BlockAt(e.Position), _materials!) : "unreadable";
+        Log.Info($"player {e.Player.Value}: hammer {e.Kind} {(e.IsRemoval ? "(removal) " : "")}{item} at {e.Position}: {e.Outcome}" +
+                 $"{(e.DeniedByZone != 0 ? $", zone {e.ZoneName}" : "")}; block there now {block}");
+    }
+
     /// <summary>Tells each player's game whether it's in roof mode, when that changes, so the keys and hints follow.</summary>
     private void TellModes()
     {

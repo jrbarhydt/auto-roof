@@ -81,6 +81,8 @@ internal sealed class Probe(Materials materials, Logger log)
             return;
         }
 
+        log.Info($"probe: the aimed block: {Describe(Build.BlockAt(Build.CenterOf(new CellPos(box.X + s.X, box.Y + s.Y, box.Z + s.Z))), materials)}");
+
         // Every building cell connected to it.
         var piece = new bool[cells.Length];
         var queue = new Queue<(int X, int Y, int Z)>();
@@ -154,6 +156,12 @@ internal sealed class Probe(Materials materials, Logger log)
         var names = string.Join(", ", letters.Keys.Select(materials.NameOf));
         Chat.Tell(player, $"Roof probe: {count} cells, {sizeX} x {sizeY} x {sizeZ}, {names}. The pattern is in the log.");
     }
+
+    /// <summary>Kiln's facts about one block, for the log.</summary>
+    public static string Describe(BlockQueryResult q, Materials materials) => q.Info is { } b
+        ? $"{b.Kind} {materials.NameOf(b.Material)} (material {b.Material}, fill {b.Fill}), {b.Provenance}, hardness {b.Hardness?.ToString() ?? "?"}, " +
+          $"health {b.Health?.ToString() ?? "?"}, damage {b.Damage?.ToString() ?? "?"}"
+        : $"none ({q.Reason})";
 
     /// <summary>The 26 neighbours of a cell (d = 1), or the cell itself (d = 0).</summary>
     private static IEnumerable<(int, int, int)> Around(int d)

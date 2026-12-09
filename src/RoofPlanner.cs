@@ -35,20 +35,24 @@ internal static class RoofPlanner
                 _ => ridgeAlongX ? [2, 3] : [0, 1],
             };
             var own = Wing(wing, footprint.Top, shape, eaves).ToDictionary(c => c.Column, c => c.Height);
-            var used = Join(heights, own);
+            var used = Join(heights, own, wing, earlier);
             wings.Add($"{wing} eaves {string.Join("+", eaves.Select(s => SideNames[s]))}{(earlier.Count == 0 ? "" : $", {used} of {own.Count} columns used")}");
             earlier.Add(wing);
         }
 
+        // One cell per column, as the game's pieces, plus as many below as a steep slope or a steep eave needs for its
+        // cells to touch at faces (1:2 needs one more), and no more: a low eave beside a high gable overhang must not
+        // grow a curtain of roof up the gable.
+        var extra = Math.Max(shape.Pitch == RoofPitch.Steep ? 1 : 0,
+            shape.Out > 0 ? (shape.Down + shape.Out - 1) / shape.Out - 1 : 0);
         var cells = new Dictionary<CellPos, Voxel>();
         var roof = Voxel.Of(material, 0);   // fill 0, as the game's own roof pieces
         foreach (var ((x, z), h) in heights)
         {
-            // Up to one below the highest neighbour, so cells of a steep slope touch at faces, as the game's mesh needs.
             var highest = h;
             foreach (var n in new[] { (x - 1, z), (x + 1, z), (x, z - 1), (x, z + 1) })
                 if (heights.TryGetValue(n, out var nh)) highest = Math.Max(highest, nh);
-            for (var y = h; y <= Math.Max(h, highest - 1); y++) cells[new CellPos(x, y, z)] = roof;
+            for (var y = h; y <= Math.Clamp(highest - 1, h, h + extra); y++) cells[new CellPos(x, y, z)] = roof;
         }
 
         // Gable ends: each outer wall column goes up to the roof, all in one wall cell.
@@ -72,10 +76,14 @@ internal static class RoofPlanner
     /// the main roof covers it. Without that, a wing that reaches across the main roof would come out of the far side
     /// as a gable end sticking out of the eave. Returns how many of its columns it set.
     /// </summary>
-    private static int Join(Dictionary<(int X, int Z), int> heights, Dictionary<(int X, int Z), int> own)
+    private static int Join(Dictionary<(int X, int Z), int> heights, Dictionary<(int X, int Z), int> own, Rect wing, List<Rect> earlier)
     {
-        bool Higher((int X, int Z) c) => !heights.TryGetValue(c, out var had) || own[c] > had;
-        var queue = new Queue<(int X, int Z)>(own.Keys.Where(c => !heights.ContainsKey(c)));
+        // A column belongs to the wing's own part when the wall column it hangs off (the nearest one in the wing) is
+        // outside every earlier wing: so an eave or overhang of the hidden part never runs along an earlier roof.
+        bool OwnPart((int X, int Z) c) =>
+            !earlier.Any(r => r.Contains(Math.Clamp(c.X, wing.MinX, wing.MaxX), Math.Clamp(c.Z, wing.MinZ, wing.MaxZ)));
+        bool Higher((int X, int Z) c) => heights.TryGetValue(c, out var had) ? own[c] > had : OwnPart(c);
+        var queue = new Queue<(int X, int Z)>(own.Keys.Where(c => !heights.ContainsKey(c) && OwnPart(c)));
         var seen = new HashSet<(int, int)>(queue);
         while (queue.TryDequeue(out var c))
         {
