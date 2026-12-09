@@ -4,7 +4,7 @@ An Enshrouded mod for [Kiln](https://github.com/frostdev-ops/kiln). Build a whol
 
 In build mode, pick any roof piece in the Construction Hammer and a roof material, aim at the top of a wall and press **Shift+R**. The mod finds the walls around the room and roofs them in one go, in the material you picked.
 
-While you aim, a see-through preview shows the roof (blue) and the wall it adds under the roof's ends (amber), and the hints show what it costs and what you have.
+While you aim, a see-through preview shows the roof (blue) and the wall it adds under the roof's ends (amber).
 
 | Key | What it does |
 |---|---|
@@ -12,12 +12,13 @@ While you aim, a see-through preview shows the roof (blue) and the wall it adds 
 | Ctrl+R | Switch the style: gable, hip or shed |
 | Ctrl+P | Switch the pitch: 45° (as the game's roofs), low or steep |
 | Ctrl+Z | Take back your last roof and get its blocks back |
+| Shift+P | Show or hide the preview |
 
 - **Gable:** two slopes meeting at a ridge along the long side. The end walls are built up to the roof in their own material.
 - **Hip:** four slopes. On a square room it's a pyramid.
 - **Shed:** one slope, rising from the wall you aim at.
 
-The walls must have the same height all round. Any outline of straight walls works (a rectangle, an L, a T): each wing gets its own roof and they meet in valleys. On an L or a T, a shed roofs only the part you aim at, such as a lean-to against the house. The keys work in build mode only, while a roof piece is in the hammer. You can change them in the Kiln menu (Insert), Keys tab.
+The walls must have the same height all round. Any outline of straight walls works (a rectangle, an L, a T): each wing gets its own roof and they meet in valleys. On an L or a T, a shed roofs only the part you aim at, such as a lean-to against the house. The hammer's right-click can't remove blocks of a roof the mod built; use Ctrl+Z. The keys work in build mode only, while a roof piece is in the hammer. You can change them in the Kiln menu (Insert), Keys tab.
 
 ## Settings
 

@@ -37,7 +37,7 @@ public sealed class AutoRoofMod : Mod
     // In the player's game. Written on the main thread, read on the render thread: one reference, swapped whole.
     private volatile RoofMode? _mode;
     private ModConfig<Settings>? _settings;
-    private KeyBinding? _roofKey, _styleKey, _pitchKey, _undoKey;
+    private KeyBinding? _roofKey, _styleKey, _pitchKey, _undoKey, _showKey;
 
     // The preview, in the player's game. The render thread asks (when the aim or the settings change, and every so often
     // as the world may change); the main thread draws the answer. _preview is what the hints show.
@@ -95,6 +95,7 @@ public sealed class AutoRoofMod : Mod
             _styleKey = KeyBindings.Register("auto-roof.style", "Ctrl+R", NextStyle, "Switch the roof style: gable, hip, shed");
             _pitchKey = KeyBindings.Register("auto-roof.pitch", "Ctrl+P", NextPitch, "Switch the roof pitch: 45°, low, steep");
             _undoKey = KeyBindings.Register("auto-roof.undo", "Ctrl+Z", UndoRoof, "Take back your last roof");
+            _showKey = KeyBindings.Register("auto-roof.preview", "Shift+P", TogglePreview, "Show or hide the roof preview");
             // Build mode is a game screen of its own, where Kiln holds back letter keys unless asked. UpdateKeys switches
             // the keys on only in roof mode, so they never take a key from chat or the rest of the game.
             foreach (var key in Keys)
@@ -442,6 +443,14 @@ public sealed class AutoRoofMod : Mod
         Context.Scheduler.Post(settings.Save);
     }
 
+    private void TogglePreview()
+    {
+        if (_settings is not { } settings) return;
+        settings.Value.Preview = !settings.Value.Preview;
+        Log.Info($"preview: {(settings.Value.Preview ? "on" : "off")}");
+        Context.Scheduler.Post(settings.Save);
+    }
+
     private void UndoRoof()
     {
         Log.Info("undo pressed");
@@ -454,7 +463,7 @@ public sealed class AutoRoofMod : Mod
         Hud.Toast(Network.ServerHasKiln ? "This world doesn't have Auto Roof." : "Auto Roof needs Kiln on the world you're in.", ToastKind.Warning);
     }
 
-    private IEnumerable<KeyBinding> Keys => new[] { _roofKey, _styleKey, _pitchKey, _undoKey }.OfType<KeyBinding>();
+    private IEnumerable<KeyBinding> Keys => new[] { _roofKey, _styleKey, _pitchKey, _undoKey, _showKey }.OfType<KeyBinding>();
 
     /// <summary>The keys work only in roof mode, and the log says when that changes.</summary>
     private void UpdateKeys(bool on, HudScreen hud)
@@ -467,9 +476,10 @@ public sealed class AutoRoofMod : Mod
     // ---- The hints (render thread) ----
 
     // Measured on the game's build hints at 2560 x 1440, in screen heights: the hints column starts HintLeft right of the
-    // screen's middle, its bottom row at FirstRow. Ours are a block of rows left of that column, from its bottom row up.
+    // screen's middle; Material Replacer's top row is at FirstRow. Ours are a block of rows left of that column, from that
+    // row up, clear of the game's own Build, Remove and Finish hints below.
     private const float HintLeft = 0.2951f;
-    private const float FirstRow = 0.1542f;     // the bottom row of the hints column
+    private const float FirstRow = 0.2438f;
     private const float BlockGap = 0.0280f;     // from this mod's lines to the hints column
     private const float RowStep = 0.0285f;
     private const float CapHeight = 0.0194f;    // a key cap: 28 px
@@ -484,13 +494,15 @@ public sealed class AutoRoofMod : Mod
     private static readonly Color Grey = new(255, 255, 255, 115);
     private static readonly Color CapInk = new(0, 4, 19, 255);
 
-    /// <summary>From the bottom: Undo Roof, Roof Pitch, Roof Style, and Auto Roof with the style and pitch it would build.
-    /// Auto Roof is greyed while the crosshair isn't on a building block; Undo while there's nothing to take back.</summary>
+    /// <summary>From the bottom: Undo Roof, Roof Pitch, Roof Style, the preview's switch, and Auto Roof with the style and
+    /// pitch it would build. Auto Roof is greyed while the crosshair isn't on a building block or the preview says it can't
+    /// build there; Undo while there's nothing to take back.</summary>
     private void DrawHints(RenderFrameEvent e)
     {
         var on = _mode is { On: true } && e.Screen.InGame && e.Screen.Hud is HudScreen.BlueprintMultiTool;
         UpdateKeys(on, e.Screen.Hud);
-        AskPreview(on && !e.MenuOpen);
+        var showPreview = _settings?.Value.Preview ?? true;
+        AskPreview(on && !e.MenuOpen && showPreview);
         if (!on || _mode is not { } mode || e.MenuOpen || e.Capturing) return;
 
         var shape = Shape;
@@ -501,16 +513,21 @@ public sealed class AutoRoofMod : Mod
             (_undoKey, "Ctrl+Z", "Undo Roof", mode.Undos > 0),
             (_pitchKey, "Ctrl+P", "Roof Pitch", true),
             (_styleKey, "Ctrl+R", "Roof Style", true),
-            (_roofKey, "Shift+R", $"Auto Roof: {RoofShape.Name(shape.Style)}, {RoofShape.Name(shape.Pitch)}", aimed && preview is not { Ok: false }),
-            (null, "", preview?.Text ?? "", preview?.Ok == true),
+            (_showKey, "Shift+P", showPreview ? "Hide Roof Preview" : "Show Roof Preview", true),
+            (_roofKey, "Shift+R", RoofText(shape.Style, shape.Pitch), aimed && preview is not { Ok: false }),
         ];
-        if (lines[^1].Text.Length == 0) lines = lines[..^1];
-        // A block of lines left of the hints column (the game's own and other mods'), ending a gap before it.
+        // A block of lines left of the hints column (the game's own and other mods'), ending a gap before it. Its width
+        // is the widest any of its lines can be, so it doesn't jump when the style or pitch changes.
         var widest = lines.Max(l => Line(e, 0, 0, l.Key, l.Fallback, l.Text, l.Bright, draw: false));
+        foreach (var style in Enum.GetValues<RoofStyle>())
+            foreach (var pitch in Enum.GetValues<RoofPitch>())
+                widest = Math.Max(widest, Line(e, 0, 0, _roofKey, "Shift+R", RoofText(style, pitch), true, draw: false));
         var left = e.Width / 2f + (HintLeft - BlockGap) * e.Height - widest;
         for (var i = 0; i < lines.Length; i++)
             Line(e, left, FirstRow + i * RowStep, lines[i].Key, lines[i].Fallback, lines[i].Text, lines[i].Bright, draw: true);
     }
+
+    private static string RoofText(RoofStyle style, RoofPitch pitch) => $"Auto Roof: {RoofShape.Name(style)}, {RoofShape.Name(pitch)}";
 
     /// <summary>
     /// One hint at <paramref name="left"/>: a cap per key of the chord with "+" between them, as the game writes
@@ -562,6 +579,9 @@ public sealed class Settings
 
     [Comment("The roof's pitch: Normal (45°, as the game's roof pieces), Low (about 27°) or Steep (about 63°). Ctrl+P switches it.")]
     public RoofPitch Pitch { get; set; } = RoofPitch.Normal;
+
+    [Comment("Show a see-through preview of the roof while you aim with a roof piece. Shift+P switches it.")]
+    public bool Preview { get; set; } = true;
 
     [Comment("How many blocks the eaves reach out past the top outer edge of the walls."), Range(0, 4, 1)]
     public int EaveOut { get; set; } = 2;

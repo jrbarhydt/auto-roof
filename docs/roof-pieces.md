@@ -24,3 +24,12 @@ in Desert Shingle Roof Block (200), which had the same pattern.
 
 A 4 m straight piece is 9 cells deep and 9 high, one more than its 8-cell size, so two pieces in a row share a column.
 The gable-wall triangle wasn't probed.
+
+## Removing with the hammer
+
+The hammer's right-click doesn't remove cells: it removes the piece under the cursor, which it finds by the piece's
+snapping box, a game object the game makes for each piece placed with the hammer. Logged on 8 December 2026
+(`NetworkCursor`): over a hand-placed roof piece the server's cursor hovers a `SnappingBox` (dismantle `PickUp`, flags
+`IsBlueprintSelected, IsDismantleAllowed`); over cells Kiln wrote it hovers nothing, so the game shows no "Remove" and sends
+no request. Kiln reports both kinds of cell the same (`Build.BlockAt`: building, player-placed, fill 0, same hardness),
+and has no call to make a snapping box.
