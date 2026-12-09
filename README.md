@@ -15,7 +15,7 @@ In build mode, pick any roof piece in the Construction Hammer and a roof materia
 - **Hip:** four slopes. On a square room it's a pyramid.
 - **Shed:** one slope, rising from the wall you aim at.
 
-The walls must go round a rectangle and have the same height all round. The keys work in build mode only, while a roof piece is in the hammer. You can change them in the Kiln menu (Insert), Keys tab.
+The walls must have the same height all round. Any outline of straight walls works (a rectangle, an L, a T): each wing gets its own roof and they meet in valleys. A shed roof needs a rectangle. The keys work in build mode only, while a roof piece is in the hammer. You can change them in the Kiln menu (Insert), Keys tab.
 
 ## Settings
 

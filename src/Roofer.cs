@@ -3,7 +3,7 @@ using Kiln;
 namespace AutoRoof;
 
 /// <summary>
-/// Builds a roof over the walls a player aims at, on the server: finds the walls (<see cref="WallFinder"/>), works out
+/// Builds a roof over the walls a player aims at, on the server: finds what they close round (<see cref="WallFinder"/>), works out
 /// the cells (<see cref="RoofPlanner"/>), checks who may build there, pays from the bag then the base's magic chests
 /// (free in creative mode), and writes it all in one transaction, so one undo takes it back (<see cref="History"/>).
 /// Cells already built (a chimney, say) stay as they are and cost nothing, as with the game's own pieces.
@@ -55,15 +55,16 @@ internal sealed class Roofer(Materials materials, BuildSelection selection, Hist
         // The walls, and the roof over them.
         var inside = new WorldPosition(aim.At.X - aim.NormalX * 0.1, aim.At.Y - aim.NormalY * 0.1, aim.At.Z - aim.NormalZ * 0.1);
         var aimed = Kiln.Build.CellOf(inside);
-        var (walls, why) = await _walls.Find(aimed);
-        if (walls is null)
+        var (footprint, why) = await _walls.Find(aimed);
+        if (footprint is null)
         {
             log.Info($"roof: no walls: {why}");
             return (why, false);
         }
+        if (shape.Style == RoofStyle.Shed && !footprint.IsRectangle)
+            return ("A shed roof needs walls round a rectangle. Try a gable or hip roof (Ctrl+R).", false);
         var (dx, dz) = me is { } at ? (aim.At.X - at.X, aim.At.Z - at.Z) : (1.0, 0.0);
-        var ridgeAlongX = walls.SizeX != walls.SizeZ ? walls.SizeX > walls.SizeZ : Math.Abs(dx) >= Math.Abs(dz);
-        var plan = RoofPlanner.Plan(walls, shape, picked.Material, ridgeAlongX, NearestSide(walls, aimed));
+        var plan = RoofPlanner.Plan(footprint, shape, picked.Material, Math.Abs(dx) >= Math.Abs(dz), NearestSide(footprint.Bounds, aimed));
         log.Info($"roof: plan {plan.Summary}");
         if (plan.Cells.Count > MaxCells) return ($"That roof is too big ({plan.Cells.Count} blocks; {MaxCells} at most).", false);
 
@@ -197,7 +198,7 @@ internal sealed class Roofer(Materials materials, BuildSelection selection, Hist
     }
 
     /// <summary>The side of the walls nearest the aimed cell: 0 west, 1 east, 2 south, 3 north.</summary>
-    private static int NearestSide(Walls w, CellPos c)
+    private static int NearestSide(Rect w, CellPos c)
     {
         var d = new[] { Math.Abs(c.X - w.MinX), Math.Abs(w.MaxX - c.X), Math.Abs(c.Z - w.MinZ), Math.Abs(w.MaxZ - c.Z) };
         return Array.IndexOf(d, d.Min());

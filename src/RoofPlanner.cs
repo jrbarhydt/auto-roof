@@ -6,58 +6,37 @@ namespace AutoRoof;
 internal sealed record RoofPlan(Dictionary<CellPos, Voxel> Cells, CellBox Box, string Summary);
 
 /// <summary>
-/// Works out a roof over <see cref="Walls"/>, the way the game's own roof pieces are made (docs/roof-pieces.md): one
-/// cell per column, at fill 0, its height the steps in from the nearest eave. At the wall's top outer edge the roof
-/// sits on the wall top. Eaves run out and down from there; past the end walls the slope carries on (overhang).
+/// Works out a roof over a <see cref="Footprint"/>, the way the game's own roof pieces are made (docs/roof-pieces.md):
+/// one cell per column, at fill 0, its height the steps in from the nearest eave. Each wing of the footprint gets its own
+/// roof and each column takes the highest of them, so where two wings meet their roofs cross in valleys, as the game's
+/// inner corner piece does. At the wall's top outer edge the roof sits on the wall top. Eaves run out and down from
+/// there; past the end walls the slope carries on (overhang). Outer walls under the roof are built up to it in their
+/// own cell (gable ends).
 /// </summary>
 internal static class RoofPlanner
 {
-    // The sides of the rectangle.
-    private enum Side { West, East, South, North }
+    /// <summary>The sides of a wing: 0 west (low x), 1 east, 2 south (low z), 3 north.</summary>
+    private static readonly string[] SideNames = ["west", "east", "south", "north"];
 
-    /// <param name="ridgeAlongX">Gable: the ridge runs along x (the eaves are the south and north sides).</param>
-    /// <param name="aimedSide">Shed: the low side, the wall the player aimed at.</param>
-    public static RoofPlan Plan(Walls walls, RoofShape shape, byte material, bool ridgeAlongX, int aimedSide)
+    /// <param name="squareRidgeAlongX">Gable on a square wing: the ridge runs along x.</param>
+    /// <param name="shedLowSide">Shed: the low side (0-3, as <see cref="SideNames"/>), the wall the player aimed at.</param>
+    public static RoofPlan Plan(Footprint footprint, RoofShape shape, byte material, bool squareRidgeAlongX, int shedLowSide)
     {
-        var eaves = shape.Style switch
+        var heights = new Dictionary<(int X, int Z), int>();
+        var wings = new List<string>();
+        foreach (var wing in footprint.Wings)
         {
-            RoofStyle.Hip => new[] { Side.West, Side.East, Side.South, Side.North },
-            RoofStyle.Shed => [(Side)aimedSide],
-            _ => ridgeAlongX ? [Side.South, Side.North] : [Side.West, Side.East],
-        };
-        int Reach(Side s) => eaves.Contains(s) ? shape.Out : shape.Overhang;
-        var (x0, x1) = (walls.MinX - Reach(Side.West), walls.MaxX + Reach(Side.East));
-        var (z0, z1) = (walls.MinZ - Reach(Side.South), walls.MaxZ + Reach(Side.North));
-
-        // Steps in from the nearest eave: 0 on the wall's outer column, below 0 on the eave.
-        int Steps(int x, int z) => eaves.Min(s => s switch
-        {
-            Side.West => x - walls.MinX,
-            Side.East => walls.MaxX - x,
-            Side.South => z - walls.MinZ,
-            _ => walls.MaxZ - z,
-        });
-        int Height(int x, int z)
-        {
-            var d = Steps(x, z);
-            if (d < 0)
+            var ridgeAlongX = wing.SizeX != wing.SizeZ ? wing.SizeX > wing.SizeZ : squareRidgeAlongX;
+            int[] eaves = shape.Style switch
             {
-                // The eave: Out cells out and Down cells down, spread evenly, from the wall's top outer edge.
-                var e = Math.Min(-d, Math.Max(shape.Out, 1));
-                return walls.Top + 1 - (int)Math.Round((double)shape.Down * e / Math.Max(shape.Out, 1), MidpointRounding.AwayFromZero);
-            }
-            return walls.Top + 1 + shape.Pitch switch
-            {
-                RoofPitch.Low => d / 2,
-                RoofPitch.Steep => 2 * d,
-                _ => d,
+                RoofStyle.Hip => [0, 1, 2, 3],
+                RoofStyle.Shed => [shedLowSide],
+                _ => ridgeAlongX ? [2, 3] : [0, 1],
             };
+            wings.Add($"{wing} eaves {string.Join("+", eaves.Select(s => SideNames[s]))}");
+            foreach (var (column, h) in Wing(wing, footprint.Top, shape, eaves))
+                heights[column] = heights.TryGetValue(column, out var had) ? Math.Max(had, h) : h;
         }
-
-        var heights = new Dictionary<(int, int), int>();
-        for (var z = z0; z <= z1; z++)
-            for (var x = x0; x <= x1; x++)
-                heights[(x, z)] = Height(x, z);
 
         var cells = new Dictionary<CellPos, Voxel>();
         var roof = Voxel.Of(material, 0);   // fill 0, as the game's own roof pieces
@@ -70,16 +49,52 @@ internal static class RoofPlanner
             for (var y = h; y <= Math.Max(h, highest - 1); y++) cells[new CellPos(x, y, z)] = roof;
         }
 
-        // Gable ends: each wall column on the edge goes up to the roof, in its own cell.
+        // Gable ends: each outer wall column goes up to the roof, in its own cell.
         var gable = 0;
-        foreach (var ((x, z), wall) in walls.Edge)
-            for (var y = walls.Top + 1; y < heights[(x, z)]; y++)
-                if (cells.TryAdd(new CellPos(x, y, z), wall)) gable++;
+        foreach (var ((x, z), wall) in footprint.Edge)
+            if (heights.TryGetValue((x, z), out var h))
+                for (var y = footprint.Top + 1; y < h; y++)
+                    if (cells.TryAdd(new CellPos(x, y, z), wall)) gable++;
 
-        var minY = cells.Keys.Min(c => c.Y);
-        var maxY = cells.Keys.Max(c => c.Y);
-        var box = new CellBox(x0, minY, z0, x1 - x0 + 1, maxY - minY + 1, z1 - z0 + 1);
-        var summary = $"{shape}, eaves on {string.Join(", ", eaves)}, {cells.Count - gable} roof cells and {gable} gable cells in {box}";
+        var (minX, maxX) = (cells.Keys.Min(c => c.X), cells.Keys.Max(c => c.X));
+        var (minY, maxY) = (cells.Keys.Min(c => c.Y), cells.Keys.Max(c => c.Y));
+        var (minZ, maxZ) = (cells.Keys.Min(c => c.Z), cells.Keys.Max(c => c.Z));
+        var box = new CellBox(minX, minY, minZ, maxX - minX + 1, maxY - minY + 1, maxZ - minZ + 1);
+        var summary = $"{shape}; {string.Join("; ", wings)}; {cells.Count - gable} roof cells and {gable} gable cells in {box}";
         return new RoofPlan(cells, box, summary);
+    }
+
+    /// <summary>The roof height of every column one wing covers, eaves and overhangs included.</summary>
+    private static IEnumerable<((int X, int Z) Column, int Height)> Wing(Rect wing, int top, RoofShape shape, int[] eaves)
+    {
+        int Reach(int side) => eaves.Contains(side) ? shape.Out : shape.Overhang;
+        var steps = new int[4];
+        for (var z = wing.MinZ - Reach(2); z <= wing.MaxZ + Reach(3); z++)
+            for (var x = wing.MinX - Reach(0); x <= wing.MaxX + Reach(1); x++)
+            {
+                // Steps in from the nearest eave: 0 on the wall's outer column, below 0 on the eave.
+                steps[0] = x - wing.MinX;
+                steps[1] = wing.MaxX - x;
+                steps[2] = z - wing.MinZ;
+                steps[3] = wing.MaxZ - z;
+                var d = eaves.Min(s => steps[s]);
+                int h;
+                if (d < 0)
+                {
+                    // The eave: Out cells out and Down cells down, spread evenly, from the wall's top outer edge.
+                    var o = Math.Max(shape.Out, 1);
+                    h = top + 1 - (int)Math.Round((double)shape.Down * Math.Min(-d, o) / o, MidpointRounding.AwayFromZero);
+                }
+                else
+                {
+                    h = top + 1 + shape.Pitch switch
+                    {
+                        RoofPitch.Low => d / 2,
+                        RoofPitch.Steep => 2 * d,
+                        _ => d,
+                    };
+                }
+                yield return ((x, z), h);
+            }
     }
 }
