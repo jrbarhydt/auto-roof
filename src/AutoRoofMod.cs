@@ -8,7 +8,7 @@ namespace AutoRoof;
 /// In the player's game, in build mode with any roof piece in the Construction Hammer (roof mode):
 ///   Shift+R: a roof over the walls you aim at, in the roof material picked in the game's own picker.
 ///   Ctrl+R: the style (gable, hip, shed). Ctrl+P: the pitch (45°, low, steep).
-///   Ctrl+Z: take back your last roof and get its blocks back.
+///   Ctrl+Z: take back your last roof and get its blocks back. Shift+X: remove the roof you aim at, built by this mod.
 /// Eaves and overhang are the mod's settings (<see cref="Settings"/>). Hints for the keys sit beside the game's own.
 /// Commands: /roof [style] [pitch] [out] [down] [overhang], /roofundo; for tests (admin) /roofprobe and /rooftest.
 /// Commands run on the server, but only the player's game knows where they aim: the server asks it (<see cref="AimRequest"/>).
@@ -37,7 +37,7 @@ public sealed class AutoRoofMod : Mod
     // In the player's game. Written on the main thread, read on the render thread: one reference, swapped whole.
     private volatile RoofMode? _mode;
     private ModConfig<Settings>? _settings;
-    private KeyBinding? _roofKey, _styleKey, _pitchKey, _undoKey, _showKey;
+    private KeyBinding? _roofKey, _styleKey, _pitchKey, _undoKey, _showKey, _removeKey;
 
     // The preview, in the player's game. The render thread asks (when the aim or the settings change, and every so often
     // as the world may change); the main thread draws the answer. _preview is what the hints show.
@@ -53,14 +53,15 @@ public sealed class AutoRoofMod : Mod
     public override void OnLoad()
     {
         var materials = _materials = new Materials(Log);
-        _history = new History(Log);
+        var records = new RoofRecords(Log);
+        _history = new History(records, Log);
         _selection = new BuildSelection(materials, Log);
         _probe = new Probe(materials, Log);
         _test = new RoofTest(materials, _history, Log);
-        _roofer = new Roofer(materials, _selection, _history, Log);
+        _roofer = new Roofer(materials, _selection, _history, records, Log);
 
         // Raise the version when a message changes.
-        _channel = Network.Channel(ChannelName, "4")
+        _channel = Network.Channel(ChannelName, "5")
             .Register<AimRequest>((m, _) => SendAim(m.Purpose), NetDirection.ToClient)
             .Register<Aim>((m, ctx) => Context.Scheduler.Post(() => OnAim(ctx.Player, m)), NetDirection.ToServer)
             .Register<RoofRequest>((m, ctx) => Context.Scheduler.Post(() => _ = BuildByKey(ctx.Player, m)), NetDirection.ToServer)
@@ -68,7 +69,8 @@ public sealed class AutoRoofMod : Mod
             .Register<RoofMode>((m, _) => _mode = m, NetDirection.ToClient)
             .Register<Notice>((m, _) => OnNotice(m), NetDirection.ToClient)
             .Register<PreviewRequest>((m, ctx) => Context.Scheduler.Post(() => _ = PreviewFor(ctx.Player, m)), NetDirection.ToServer)
-            .Register<RoofPreview>((m, _) => ShowPreview(m), NetDirection.ToClient);
+            .Register<RoofPreview>((m, _) => ShowPreview(m), NetDirection.ToClient)
+            .Register<RemoveRequest>((m, ctx) => Context.Scheduler.Post(() => _ = RemoveByKey(ctx.Player, m)), NetDirection.ToServer);
 
         Commands.Register("roof", AskRoof, CommandPermission.Everyone,
             usage: "[gable|hip|shed] [45|low|steep] [out 0-4] [down 0-8] [overhang 0-4]",
@@ -96,6 +98,7 @@ public sealed class AutoRoofMod : Mod
             _pitchKey = KeyBindings.Register("auto-roof.pitch", "Ctrl+P", NextPitch, "Switch the roof pitch: 45°, low, steep");
             _undoKey = KeyBindings.Register("auto-roof.undo", "Ctrl+Z", UndoRoof, "Take back your last roof");
             _showKey = KeyBindings.Register("auto-roof.preview", "Shift+P", TogglePreview, "Show or hide the roof preview");
+            _removeKey = KeyBindings.Register("auto-roof.remove", "Shift+X", RemoveRoof, "Remove the roof you aim at, built by Auto Roof");
             // Build mode is a game screen of its own, where Kiln holds back letter keys unless asked. UpdateKeys switches
             // the keys on only in roof mode, so they never take a key from chat or the rest of the game.
             foreach (var key in Keys)
@@ -229,6 +232,17 @@ public sealed class AutoRoofMod : Mod
         }
         var (text, built) = await _roofer!.Run(player, request.Aim, request.Shape);
         Tell(player, text, built ? ToastKind.Success : ToastKind.Warning);
+    }
+
+    private async Task RemoveByKey(EntityId player, RemoveRequest request)
+    {
+        if (!_selection!.Read(player).RoofShape)
+        {
+            Tell(player, "Pick a roof piece in the Construction Hammer first.", ToastKind.Warning);
+            return;
+        }
+        var (text, removed) = await _roofer!.Remove(player, request.Aim);
+        Tell(player, text, removed ? ToastKind.Success : ToastKind.Warning);
     }
 
     /// <summary>One preview at a time per player; a question that comes in meanwhile waits, and only the newest.</summary>
@@ -451,6 +465,18 @@ public sealed class AutoRoofMod : Mod
         Context.Scheduler.Post(settings.Save);
     }
 
+    private void RemoveRoof()
+    {
+        var aim = ReadAim(AimPurpose.Roof);
+        Log.Info($"remove pressed; aim {aim.Problem}, at {aim.At}, material {aim.Material}");
+        if (aim.Problem != AimProblem.None)
+        {
+            Hud.Toast(aim.Problem == AimProblem.Unavailable ? "This Kiln can't tell what you're aiming at. Try updating Kiln." : "Aim at a roof.");
+            return;
+        }
+        Send(new RemoveRequest(aim));
+    }
+
     private void UndoRoof()
     {
         Log.Info("undo pressed");
@@ -463,7 +489,7 @@ public sealed class AutoRoofMod : Mod
         Hud.Toast(Network.ServerHasKiln ? "This world doesn't have Auto Roof." : "Auto Roof needs Kiln on the world you're in.", ToastKind.Warning);
     }
 
-    private IEnumerable<KeyBinding> Keys => new[] { _roofKey, _styleKey, _pitchKey, _undoKey, _showKey }.OfType<KeyBinding>();
+    private IEnumerable<KeyBinding> Keys => new[] { _roofKey, _styleKey, _pitchKey, _undoKey, _showKey, _removeKey }.OfType<KeyBinding>();
 
     /// <summary>The keys work only in roof mode, and the log says when that changes.</summary>
     private void UpdateKeys(bool on, HudScreen hud)
@@ -494,9 +520,9 @@ public sealed class AutoRoofMod : Mod
     private static readonly Color Grey = new(255, 255, 255, 115);
     private static readonly Color CapInk = new(0, 4, 19, 255);
 
-    /// <summary>From the bottom: Undo Roof, Roof Pitch, Roof Style, the preview's switch, and Auto Roof with the style and
-    /// pitch it would build. Auto Roof is greyed while the crosshair isn't on a building block or the preview says it can't
-    /// build there; Undo while there's nothing to take back.</summary>
+    /// <summary>From the bottom: Undo Roof, Remove Roof, Roof Pitch, Roof Style, the preview's switch, and Auto Roof with the
+    /// style and pitch it would build. Auto Roof and Remove Roof are greyed while the crosshair isn't on a building block,
+    /// Auto Roof also while the preview says it can't build there; Undo while there's nothing to take back.</summary>
     private void DrawHints(RenderFrameEvent e)
     {
         var on = _mode is { On: true } && e.Screen.InGame && e.Screen.Hud is HudScreen.BlueprintMultiTool;
@@ -511,6 +537,7 @@ public sealed class AutoRoofMod : Mod
         (KeyBinding? Key, string Fallback, string Text, bool Bright)[] lines =
         [
             (_undoKey, "Ctrl+Z", "Undo Roof", mode.Undos > 0),
+            (_removeKey, "Shift+X", "Remove Roof", aimed),
             (_pitchKey, "Ctrl+P", "Roof Pitch", true),
             (_styleKey, "Ctrl+R", "Roof Style", true),
             (_showKey, "Shift+P", showPreview ? "Hide Roof Preview" : "Show Roof Preview", true),

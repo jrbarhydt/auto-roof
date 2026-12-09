@@ -33,3 +33,8 @@ snapping box, a game object the game makes for each piece placed with the hammer
 `IsBlueprintSelected, IsDismantleAllowed`); over cells Kiln wrote it hovers nothing, so the game shows no "Remove" and sends
 no request. Kiln reports both kinds of cell the same (`Build.BlockAt`: building, player-placed, fill 0, same hardness),
 and has no call to make a snapping box.
+
+So the mod removes its own roofs (Shift+X). Each roof it builds is kept in the world's mod data (`WorldData`, key
+`roof-<guid>`): the cells written and what was paid. Shift+X finds the record holding the aimed cell (or a cell next to
+it). A roof of this session is taken back through Kiln's journal (`UndoEntry`), as Ctrl+Z does; an older one is written to
+air, unjournaled, only where the world still holds what was written, with that share refunded.

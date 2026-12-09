@@ -7,9 +7,10 @@ namespace AutoRoof;
 /// how many cells it set. Undo writes the old cells back where nothing changed since and refunds the share it took back.
 /// Tick thread. Kept for the session only, like Kiln's own undo journal.
 /// </summary>
-internal sealed class History(Logger log)
+internal sealed class History(RoofRecords records, Logger log)
 {
-    public sealed record Entry(long JournalId, string What, IReadOnlyList<(ItemId Item, int Count)> Paid, long Cells);
+    /// <summary><paramref name="Record"/>: the roof's key in <see cref="RoofRecords"/>, dropped when it's taken back.</summary>
+    public sealed record Entry(long JournalId, string What, IReadOnlyList<(ItemId Item, int Count)> Paid, long Cells, string? Record = null);
 
     private const int MaxEntries = 32;
     private readonly Dictionary<EntityId, List<Entry>> _entries = [];
@@ -52,7 +53,27 @@ internal sealed class History(Logger log)
         if (!_entries.TryGetValue(player, out var list) || list.Count == 0) return "Nothing to take back.";
         var entry = list[^1];
         list.RemoveAt(list.Count - 1);
+        return await TakeBack(player, entry, chests, "taken back");
+    }
 
+    /// <summary>
+    /// Takes back the player's roof of this session that <paramref name="record"/> names, newest or not (Shift+X); null
+    /// when it isn't one of theirs from this session.
+    /// </summary>
+    public async Task<string?> Remove(EntityId player, string record, Func<IReadOnlyList<EntityId>> chests)
+    {
+        if (!_entries.TryGetValue(player, out var list) || list.FindIndex(e => e.Record == record) is not (>= 0 and var i)) return null;
+        var entry = list[i];
+        list.RemoveAt(i);
+        return await TakeBack(player, entry, chests, "removed");
+    }
+
+    /// <summary>Whether another player built that roof this session (it's theirs to take back with Ctrl+Z).</summary>
+    public bool SomeoneElses(EntityId player, string record) =>
+        _entries.Any(p => !p.Key.Equals(player) && p.Value.Any(e => e.Record == record));
+
+    private async Task<string> TakeBack(EntityId player, Entry entry, Func<IReadOnlyList<EntityId>> chests, string done)
+    {
         var r = await Build.UndoEntry(entry.JournalId);
         if (r is null)
         {
@@ -61,6 +82,7 @@ internal sealed class History(Logger log)
         }
         log.Info($"undo {entry.JournalId} ({entry.What}): restored {r.CellsRestored} of {entry.Cells}, kept {r.CellsKept} (changed since), " +
                  $"complete {r.Complete}, reason \"{r.Reason}\"");
+        if (entry.Record is { } key) records.Remove(key);
 
         // A refund for the cells taken back: all of it when complete, else the same share of each item, rounded down.
         var ledger = new Ledger(log);
@@ -73,7 +95,7 @@ internal sealed class History(Logger log)
         if (lost > 0) log.Warn($"undo {entry.JournalId}: {lost} refunded blocks didn't fit anywhere");
         var name = entry.What == RoofTest.What ? "Roof test" : "Roof";
         return r.Complete
-            ? $"{name} taken back."
-            : $"{name} taken back, except {r.CellsKept} cells changed since.";
+            ? $"{name} {done}."
+            : $"{name} {done}, except {r.CellsKept} cells changed since.";
     }
 }

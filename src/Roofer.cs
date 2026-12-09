@@ -8,7 +8,7 @@ namespace AutoRoof;
 /// (free in creative mode), and writes it all in one transaction, so one undo takes it back (<see cref="History"/>).
 /// Cells already built (a chimney, say) stay as they are and cost nothing, as with the game's own pieces.
 /// </summary>
-internal sealed class Roofer(Materials materials, BuildSelection selection, History history, Logger log)
+internal sealed class Roofer(Materials materials, BuildSelection selection, History history, RoofRecords records, Logger log)
 {
     public const string What = "roof";
     private const double MaxDistance = 40;  // metres from the player to the aimed point
@@ -219,9 +219,117 @@ internal sealed class Roofer(Materials materials, BuildSelection selection, Hist
                 : $"The roof wasn't built ({r?.Refusal}). Your blocks are back.", false);
         }
 
-        history.Add(player, new History.Entry(id0, What, paid, r.CellsChanged));
+        var record = records.Add(plan.Box, ready.Cells, ready.Mask, paid);
+        history.Add(player, new History.Entry(id0, What, paid, r.CellsChanged, record));
         var cost = creative ? "free in creative mode" : string.Join(", ", needs.Select(n => $"{n.Value} {materials.NameOf(n.Key)}"));
         return ($"{RoofShape.Name(shape.Style)} roof built: {total} blocks ({cost}).", true);
+    }
+
+    // ---- Removing (Shift+X) ----
+
+    /// <summary>Removes the roof of this mod the player aims at; returns the line to show and whether it was removed.</summary>
+    public async Task<(string Text, bool Removed)> Remove(EntityId player, Aim aim)
+    {
+        if (!_busy.Add(player)) return ("Still busy with your last roof.", false);
+        try
+        {
+            return await RemoveRoof(player, aim);
+        }
+        catch (Exception e)
+        {
+            log.Warn($"remove: {e.GetType().Name}: {e.Message}");
+            return ("Removing failed; the log says why.", false);
+        }
+        finally
+        {
+            _busy.Remove(player);
+        }
+    }
+
+    private async Task<(string, bool)> RemoveRoof(EntityId player, Aim aim)
+    {
+        log.Info($"remove: player {player.Value} aims at {aim.At} (normal {aim.NormalX:0.##}, {aim.NormalY:0.##}, {aim.NormalZ:0.##})");
+        if (aim.Problem != AimProblem.None)
+            return (aim.Problem == AimProblem.Unavailable ? "This Kiln can't tell what you're aiming at. Try updating Kiln." : "Aim at a roof.", false);
+        if (World.Position(player) is { } p && p.DistanceTo(aim.At) > MaxDistance) return ("That's too far away. Move closer.", false);
+        if (!Kiln.Build.Available) return ("This Kiln can't build here.", false);
+        if (!RoofRecords.Ready) return ("This world's data isn't open yet. Try again.", false);
+
+        var inside = new WorldPosition(aim.At.X - aim.NormalX * 0.1, aim.At.Y - aim.NormalY * 0.1, aim.At.Z - aim.NormalZ * 0.1);
+        var aimed = Kiln.Build.CellOf(inside);
+        if (records.Find(aimed) is not { } found)
+        {
+            log.Info($"remove: no roof of this mod at {aimed}");
+            return ("That isn't a roof Auto Roof built.", false);
+        }
+        var (key, record, cells) = found;
+        var box = RoofRecords.Box(cells);
+        log.Info($"remove: roof {key}, built {record.Built}, {cells.Count} cells in {box}");
+        if (history.SomeoneElses(player, key)) return ("Another player built that roof just now; it's theirs to take back.", false);
+
+        // Who may: the player may edit the base, and no protected zone says no.
+        var home = Bases.At(aim.At);
+        if (home is not null && Players.Find(player) is { PermissionsKnown: true } who && !who.Can(PlayerPermissions.EditBase))
+            return ("You may not build in this base.", false);
+        foreach (var corner in Corners(box))
+            if (Gameplay.IsDenied(player, Kiln.Build.CenterOf(corner), GameplayActions.Break, out var zone))
+            {
+                log.Info($"remove: refused: zone {zone} denies breaking at {corner}");
+                return ("This area is protected.", false);
+            }
+        var chests = Chests(player, home);
+
+        // Built this session: Kiln's journal takes it back, as Ctrl+Z would.
+        if (await history.Remove(player, key, () => chests) is { } text) return (text, true);
+
+        // Built in an earlier session: air where the world still holds what was written; a refund for that share.
+        if (!await Kiln.Build.Load(box)) return ("That area isn't loaded. Try again.", false);
+        var before = Kiln.Build.Read(box);
+        var air = new Voxel[before.Length];
+        var mask = new bool[before.Length];
+        var ours = 0;
+        foreach (var (c, written) in cells)
+        {
+            var i = Index(box, c);
+            if (before[i].Raw != written.Raw) continue;
+            mask[i] = true;
+            ours++;
+        }
+        var changed = cells.Count - ours;
+        log.Info($"remove: {ours} cells as written, {changed} changed since");
+        if (ours == 0)
+        {
+            records.Remove(key);
+            return ("Nothing of that roof is left as it was built.", false);
+        }
+        var options = new BuildOptions
+        {
+            Actor = player,
+            Flags = BuildFlags.InBases | BuildFlags.RespectZones | BuildFlags.GameSave,
+            Label = "auto-roof remove",
+            Journal = false,
+        };
+        var r = Kiln.Build.WriteIfUnchanged(box, air, before, options, mask);
+        log.Info($"remove: write {ours} cells in {box}: ok {r.Ok}, refusal {r.Refusal}, reason \"{r.Reason}\", changed {r.CellsChanged}, " +
+                 $"verified {r.Verified}, kept {r.Kept}, zone {r.Zone}, {r.Milliseconds:0.#} ms");
+        if (!r.Ok)
+            return (r.Refusal == BuildRefusal.Changed ? "Something changed there while removing. Try again." : $"The roof wasn't removed ({r.Refusal}).", false);
+        records.Remove(key);
+
+        // The refund: what was paid, the share of the cells removed, rounded down.
+        var ledger = new Ledger(log);
+        var lost = 0;
+        var back = 0;
+        foreach (var paid in record.Paid)
+        {
+            var count = (int)((long)paid.Count * ours / cells.Count);
+            if (count <= 0) continue;
+            lost += await ledger.Put(player, chests, new ItemId(paid.Item), count);
+            back += count;
+        }
+        if (lost > 0) log.Warn($"remove: {lost} refunded blocks didn't fit anywhere");
+        var refund = back == 0 ? "" : $": {back} blocks back";
+        return (changed > 0 ? $"Roof removed{refund}. {changed} cells changed since stay." : $"Roof removed{refund}.", true);
     }
 
     // ---- The preview ----

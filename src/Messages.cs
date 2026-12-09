@@ -105,3 +105,10 @@ public sealed record RoofPreview(uint Seq, bool Ok, string Text, WorldPosition O
     public static RoofPreview Decode(ref NetReader r) =>
         new(r.UInt32(), r.Bool(), r.String(400), r.Position3(), r.Bytes(Roofer.MaxPreviewCells * 7));
 }
+
+/// <summary>Player to server: remove the roof of this mod under <see cref="Aim"/> (Shift+X).</summary>
+public sealed record RemoveRequest(Aim Aim) : INetMessage<RemoveRequest>
+{
+    public void Encode(NetWriter w) => Aim.Encode(w);
+    public static RemoveRequest Decode(ref NetReader r) => new(Aim.Decode(ref r));
+}

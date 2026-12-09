@@ -20,7 +20,7 @@
 
   <ItemGroup>
     <!-- The Kiln parts the mod uses. They load from kiln\host at run time, so they are never copied into the mod. -->
-    <KilnRef Include="Blocks;Build;Chat;Client;Game;Gameplay;Items;Network;Players;Rules;Ui;World" />
+    <KilnRef Include="Blocks;Build;Chat;Client;Game;Gameplay;Items;Network;Players;Rules;Saves;Ui;World" />
     <None Include="kiln.mod.json" CopyToOutputDirectory="PreserveNewest" />
     <!-- The mod's icon in Kiln's menus: a 256 x 256 PNG at the mod folder's root (enshrouded-dev\tools\icon.py makes it). -->
     <None Include="mod-icon.png" Condition="Exists('mod-icon.png')" CopyToOutputDirectory="PreserveNewest" />
